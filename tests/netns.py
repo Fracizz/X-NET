@@ -231,24 +231,22 @@ def run(binary, base, cleanup):
     ready("b")
     assert LAN in routes("a")
     cmd("a", sys.executable, SCRIPT, "--probe", LAN, "192.168.242.1")
-    if os.environ.get("XNET_SCREENSHOTS"):
-        screen = str(Path(os.environ["XNET_SCREENSHOTS"]).resolve())
-        subprocess.run([*nodes["a"], "node", str(Path(SCRIPT).with_name("ui.cjs")), binary, "--live"],
-                       env={**os.environ, **env("a"), "SCREENSHOTS":screen, "XNET_ISOLATED_ROTATION":"1"},
-                       check=True, input=cli("hub",*args,"-admin-code") if os.environ.get("XNET_TEST_PIPE") else "", text=True,timeout=45)
-        if os.environ.get("XNET_TEST_PIPE"):
-            wait("b", lambda s: s["Phase"] == "denied")
-            wait("a", lambda s: s["Phase"] == "waiting" and not s["Active"])
-            assert LAN not in routes("a") and routes("b") == baseline["b"]
-            new = [line.split()[1] for line in cli("hub", *args, "-codes").splitlines()]
-            assert new[0] == codes[0] and new[1] != codes[1]
-            cli("b", "join", "office", "-", data=new[1])
-            ready("a")
-            ready("b")
-            ping_both()
-            cli("b", "share", PREFIX)
-            ready("a", lambda s: s["Active"] == [PREFIX])
-            print("PASS: rotated B in UI, old code rejected, routes removed, new code restored connectivity", flush=True)
+    if os.getenv("XNET_SCREENSHOTS") and os.getenv("XNET_TEST_PIPE"):
+        subprocess.run([*nodes["a"], os.environ["XNET_TEST_PIPE"], "-test.run=^TestLiveNative$"],
+                       env={**env("a"), "XNET_NATIVE_SHOTS":os.environ["XNET_SCREENSHOTS"], "XNET_NATIVE_MODE":"live"},
+                       check=True, input=cli("hub",*args,"-admin-code"), text=True, timeout=45)
+        wait("b", lambda s: s["Phase"] == "denied")
+        wait("a", lambda s: s["Phase"] == "waiting" and not s["Active"])
+        assert LAN not in routes("a") and routes("b") == baseline["b"]
+        new = [line.split()[1] for line in cli("hub", *args, "-codes").splitlines()]
+        assert new[0] == codes[0] and new[1] != codes[1]
+        cli("b", "join", "office", "-", data=new[1])
+        ready("a")
+        ready("b")
+        ping_both()
+        cli("b", "share", PREFIX)
+        ready("a", lambda s: s["Active"] == [PREFIX])
+        print("PASS: rotated B in UI, old code rejected, routes removed, new code restored connectivity", flush=True)
     cli("b", "unshare", PREFIX)
     ready("a", lambda s: not s["Active"] and not s["Offered"])
     ready("b")

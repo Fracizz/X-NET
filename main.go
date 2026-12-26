@@ -24,7 +24,7 @@ import (
 //go:embed SKILL.md
 var skill string
 
-const usage = `X-Net 0.5.0  |  Windows / Linux x64 • 多设备组网
+const usage = `X-Net 0.6.0  |  Windows / Linux x64 • 多设备组网
   x-net                          Windows 桌面
   x-net mesh init NAME 10.89.0.N [PORT]   创建独立设备身份
   x-net mesh card|status|up|down          设备卡、状态、启动或停止网络

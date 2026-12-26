@@ -67,7 +67,7 @@ func TestProfile(t *testing.T) {
 	}
 	ui, _ := json.Marshal(p.preferences())
 	if bytes.Contains(ui, []byte(code)) || bytes.Contains(ui, []byte(h.Codes[0].Token)) {
-		t.Fatal("secret exposed to web view")
+		t.Fatal("secret exposed to desktop view")
 	}
 	if _, err := desk.run([]string{"disconnect"}); err != nil {
 		t.Fatal(err)

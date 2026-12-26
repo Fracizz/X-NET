@@ -149,9 +149,8 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
             online(node, lambda s: s["Path"] == path)
 
     def screenshot(node, mode):
-        argv, env = command(node, "node", str(Path(__file__).with_name("ui.cjs")), binary, mode)
-        env.update({k: os.environ[k] for k in ("NODE_PATH","CHROME_BIN")})
-        env["SCREENSHOTS"] = os.environ["XNET_SCREENSHOTS"]
+        argv, env = command(node, test_pipe, "-test.run=^TestLiveNative$")
+        env.update(XNET_NATIVE_SHOTS=os.environ["XNET_SCREENSHOTS"], XNET_NATIVE_MODE=mode)
         subprocess.run(argv, env=env, input="", text=True, check=True, timeout=30)
 
     def activated(node, prefix, mapped=None):
@@ -261,8 +260,8 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
             sockets = cmd("g" + client, "ss", "-H", "-n", "-u", "-a")
             assert external + ":" in sockets, sockets
         print("PASS: independent UDP mappings on both NATs, no private route between clients", flush=True)
-    if os.getenv("XNET_SCREENSHOTS"):
-        screenshot("b", "--office")
+    if test_pipe and os.getenv("XNET_SCREENSHOTS"):
+        screenshot("b", "office")
     assert "dev X-Net" in ip("a", "route", "get", dst)
     assert "via 192.168.10.1" in ip("b", "route", "get", dst)
     for node, path in (("b", "local"), ("a", "tunnel")):
@@ -321,8 +320,8 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
     service("nas", sys.executable, HELPER, "--echo", dst, ready=True)
     exchange("a", dst, home)
     isolated("a", alias)
-    if os.getenv("XNET_SCREENSHOTS"):
-        screenshot("a", "--mapped")
+    if test_pipe and os.getenv("XNET_SCREENSHOTS"):
+        screenshot("a", "mapped")
     else:
         cli("a", "accept", prefix, mapped)
     for cycle in range(2 if test_pipe else 1):

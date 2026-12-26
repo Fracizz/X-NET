@@ -1,10 +1,13 @@
 package main
 
 import (
-	"embed"
+	"context"
+	_ "embed"
 	"encoding/binary"
 	"errors"
-	"io/fs"
+	"github.com/egoist/mygo/ui"
+	"time"
+
 	"sync/atomic"
 
 	"github.com/egoist/mygo"
@@ -13,9 +16,6 @@ import (
 
 	"x-net/internal/agent"
 )
-
-//go:embed frontend
-var web embed.FS
 
 //go:embed resources/app.ico
 var appIcons []byte
@@ -43,7 +43,7 @@ func trayImage(ico []byte) []byte {
 	return nil
 }
 
-// Do not expose the saved join code or an arbitrary CLI runner to the page.
+// Panel keeps native actions separate from saved credentials.
 type Panel struct {
 	d          *Desk
 	profile    *profile
@@ -91,14 +91,11 @@ func primaryDesktop() bool {
 
 func desktop(p *profile) error {
 	windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole").Call()
-	frontend, err := fs.Sub(web, "frontend")
-	if err != nil {
-		return err
-	}
 	panel := &Panel{d: p.d, profile: p}
-	mygo.SetFrontend(frontend)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	view := newDesktopUI(ctx, panel)
 	mygo.App.SetMenu(nil)
-	mygo.Bind(panel)
 
 	var w *mygo.Window
 	quitting := false
@@ -127,9 +124,35 @@ func desktop(p *profile) error {
 		prefs := p.preferences()
 		hidden := tray != nil && prefs.Tray && prefs.Problem == "" && mygo.App.WasOpenedAtLogin()
 		w = mygo.NewWindow(mygo.WindowOptions{
-			Title: "X-Net", URL: "/", Width: 1120, Height: 740, MinWidth: 860, MinHeight: 590,
-			TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 34, BackgroundColor: "#f4f5f4", Hidden: hidden,
+			Title: "X-Net", Content: ui.View(view.view), Width: 1120, Height: 740, MinWidth: 860, MinHeight: 590,
+			BackgroundColor: "#f4f5f4", Hidden: hidden,
 		})
+		view.post = func(fn func()) {
+			w.Update(func() {
+				if ctx.Err() == nil {
+					fn()
+				}
+			})
+		}
+		view.poll(true)
+		w.OnClosed(cancel)
+		go func() {
+			t := time.NewTicker(time.Second)
+			defer t.Stop()
+			for tick := 1; ; tick++ {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					refreshHub := tick%5 == 0
+					view.post(func() {
+						if w.IsVisible() {
+							view.poll(refreshHub)
+						}
+					})
+				}
+			}
+		}()
 		w.OnClose(func(e *mygo.CloseEvent) {
 			if !quitting && tray != nil && p.preferences().Tray {
 				e.PreventDefault()

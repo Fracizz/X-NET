@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-const cliDigest = "943d6151803a2866810459ef18c8f48969688785773c3369a00657e8f9f9c268"
+const cliDigest = "a739c156fad97ec3a1ad95662d65422dceec934f2361fcd5abac97c20f136356"
 
 // Publish the executable and its license together. Concurrent invocations use
 // the winning directory after verifying both files, never a partial executable.
@@ -17,7 +17,7 @@ func materialize(base string, binary, license []byte) (string, error) {
 	if fmt.Sprintf("%x", sha256.Sum256(binary)) != cliDigest {
 		return "", errors.New("内嵌 Agent CLI X 校验失败")
 	}
-	dir := filepath.Join(base, "X-Net-agent-cli-x-0.0.30-"+cliDigest[:12])
+	dir := filepath.Join(base, "X-Net-agent-cli-x-0.0.31-"+cliDigest[:12])
 	files := map[string][]byte{"agent-cli-x.exe": binary, "LICENSE-agent-cli-x.txt": license}
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		temp, err := os.MkdirTemp(base, "X-Net-agent-")

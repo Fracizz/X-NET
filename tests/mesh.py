@@ -325,10 +325,9 @@ def run(binary, base, cleanup):
     both_grants()
     print("PASS: simultaneous B and C grants to A, concurrent access, no cross-grants", flush=True)
 
-    if os.getenv("XNET_SCREENSHOTS"):
-        argv, env = command("a", "node", str(Path(__file__).with_name("ui.cjs")), binary, "--mesh")
-        env.update({key: os.environ[key] for key in ("CHROME_BIN", "NODE_PATH")})
-        env["SCREENSHOTS"] = os.environ["XNET_SCREENSHOTS"]
+    if os.getenv("XNET_SCREENSHOTS") and os.getenv("XNET_TEST_PIPE"):
+        argv, env = command("a", os.environ["XNET_TEST_PIPE"], "-test.run=^TestLiveNative$")
+        env.update(XNET_NATIVE_SHOTS=os.environ["XNET_SCREENSHOTS"], XNET_NATIVE_MODE="mesh")
         subprocess.run(argv, env=env, input=cards["b"], text=True, check=True, timeout=60)
     mesh("a", "autostart", "on")
     stop(daemons["a"])

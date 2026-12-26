@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-// Preferences is the only profile data made available to the web view.
+// Preferences is the only profile data made available to the desktop view.
 type Preferences struct {
 	Remember, AutoStart, Tray, RememberRoutes bool
 	Problem                                   string

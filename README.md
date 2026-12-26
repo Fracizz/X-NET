@@ -1,4 +1,4 @@
-# X-Net 0.5.0
+# X-Net 0.6.0
 
 **三台及以上设备、无 Hub 直连或逐台授权**请看 [多设备组网指南](MESH.md)。Windows 进入「多设备组网」，Linux 使用 `x-net mesh`。每台最多添加 16 个对端。双方互换设备卡，能直连时可独立运行，跨 NAT 可共用 TCP 16006 中继。两种模式共用一张虚拟网卡，同时只能启动一种。
 
@@ -45,7 +45,7 @@ chmod +x ./x-net
 
 ## 2. 两台电脑直接互访
 
-- Windows x64 需要 WebView2。以管理员身份启动 x-net.exe，点击「加入网络」，输入名称和各自的邀请码。也可在终端运行 `.\x-net.exe daemon`。
+- Windows x64 桌面端由 MyGo 的 `ui.View` 原生绘制，无需 WebView2。以管理员身份启动 x-net.exe，点击「加入网络」，输入名称和各自的邀请码。也可在终端运行 `.\x-net.exe daemon`。
 - Linux x64 需要 /dev/net/tun、CAP_NET_ADMIN 和 iproute2。前台运行 `./x-net daemon`，另开同用户终端执行 `./x-net join home -`，从标准输入传入一行邀请码。系统 Ping 按钮和命令依赖 /usr/bin/ping。
 - 通过 Hub 身份验证后，标准客户端自动设置本机虚拟地址和对端 /32 路由。等待另一台电脑加入后，概览显示「虚拟网络已连接」。点击虚拟 IP 可复制，点击「Ping 对端」发起系统 ICMP 请求。即使两边都没共享网段，仍可使用对端允许的服务。
 
@@ -98,7 +98,7 @@ ping 10.201.252.17
 
 ## 4. AI 调度与虚拟 IP 配对
 
-Windows 包含 Agent CLI X 0.0.30，首次使用会在本机释放并校验组件。Linux 使用 PATH 中的 agent-cli-x。现有配对保留原地址与权限。加入 X-Net 不自动授予远程操作权限，也不自动启动 Agent CLI X 服务。
+Windows 包含 Agent CLI X 0.0.31，首次使用会在本机释放并校验组件。Linux 使用 PATH 中的 agent-cli-x。现有配对保留原地址与权限。加入 X-Net 不自动授予远程操作权限，也不自动启动 Agent CLI X 服务。
 
 先确认对端的 Agent CLI X 服务已按授权运行，且其监听地址允许从虚拟 IP 访问。若已有正确配对，直接沿用。新增配对时，先在对端运行 `x-net.exe ai fingerprint`，通过可信渠道核对指纹。在本机将独立的 Agent CLI X 令牌通过标准输入传给下列命令，例如从私密凭据管理工具的输出管道传入。用完整指纹替换示例。要使用其他端口，将端口号作为最后一个参数。
 
@@ -123,8 +123,8 @@ Windows 包含 Agent CLI X 0.0.30，首次使用会在本机释放并校验组�
 
 - 请保管好 Hub 身份文件及邀请码。每枚码可重复使用，同时只允许一台设备在线。持码者可使用对应位置的虚拟 IP 和获准子网。设备码泄露时在客户端重置相应位置。管理码或身份文件泄露时停止旧实例，使用新身份文件重新建网。
 - Hub 采用 TLS 1.3 和邀请码内固定的证书指纹。Hub 是可信的公钥分发者，可见设备名、公钥、在线状态和共享范围。临时 WireGuard 私钥只在客户端生成。Hub 证书有效期五年。
-- 通过隔离 Linux 网络验证了真实 TUN、系统和 CLI 双向 Ping、TCP/UDP、Agent CLI X 虚拟 IP 配对与执行、文件往返、子网授权和撤销、路由冲突与退出后恢复。截图由 Chromium 经本地 CLI 调用真实测试进程，延迟属于隔离环境。
-- Windows x64 已交叉编译，主程序未做代码签名。首次入网会释放签名 Wintun 组件到 Program Files 下的 X-Net-Wintun-0.14.1-x64。退出后保留驱动和组件缓存。尚未在 Windows 真机验证 WebView2、命名管道、Wintun 及异地链路。此前 Wine 10 命名管道测试超时，go-winio 原始测试也复现。真机验收应检查接入前后的 Get-NetRoute、双向服务、网络切换和退出清理。
+- 通过隔离 Linux 网络验证了真实 TUN、系统和 CLI 双向 Ping、TCP/UDP、Agent CLI X 虚拟 IP 配对与执行、文件往返、子网授权和撤销、路由冲突与退出后恢复。原生窗口通过 MyGo 测试器连接隔离网络中的测试进程。
+- Windows x64 已交叉编译，主程序未做代码签名。首次入网会释放签名 Wintun 组件到 Program Files 下的 X-Net-Wintun-0.14.1-x64。退出后保留驱动和组件缓存。尚未在 Windows 真机验证原生界面、命名管道、Wintun 及异地链路。此前 Wine 10 命名管道测试超时，go-winio 原始测试也复现。真机验收应检查接入前后的 Get-NetRoute、双向服务、网络切换和退出清理。
 
 ## 6. 源码构建与验证
 
@@ -142,4 +142,4 @@ go test -c -o /tmp/xnet-ui.test .
 XNET_TEST_PIPE=/tmp/xnet-ui.test XNET_TEST_ICMP=1 XNET_TEST_NAT=1 python3 tests/routed.py ./dist/x-net
 ```
 
-routed.py 使用隔离网络命名空间模拟多跳路由、冲突映射、撤销与清理。开启 XNET_TEST_NAT=1 需要 slirp4netns 1.3，改成 XNET_TEST_DIRECT=1 可测试同一局域网直连。需用指定的 IP 和 UDP 端口验证公网地址发现时，运行 python3 tests/stun.py IP 端口。smoke.py 与 netns.py 使用独立临时配置，需要 Agent CLI X。netns.py 还需要创建 Linux 网络命名空间及 TUN 的权限、iproute2、ping、unshare、nsenter。设置 XNET_SCREENSHOTS 输出目录、CHROME_BIN 与 playwright-core 所在的 NODE_PATH，可同时执行界面测试。额外用 go test -c -o /tmp/xnet-ui.test . 生成本地测试程序，并设置 XNET_TEST_PIPE=/tmp/xnet-ui.test，可在 netns.py 的隔离 Hub 测试管理操作、单端重置、旧码失效与恢复入网。界面测试以 Chromium 代替 WebView2，以测试进程的标准输入输出代替 MyGo 原生桥接。
+routed.py 使用隔离网络命名空间模拟多跳路由、冲突映射、撤销与清理。开启 XNET_TEST_NAT=1 需要 slirp4netns 1.3，改成 XNET_TEST_DIRECT=1 可测试同一局域网直连。需用指定的 IP 和 UDP 端口验证公网地址发现时，运行 python3 tests/stun.py IP 端口。smoke.py 与 netns.py 使用独立临时配置，需要 Agent CLI X。netns.py 还需要创建 Linux 网络命名空间及 TUN 的权限、iproute2、ping、unshare、nsenter。使用 `go test -c -o /tmp/xnet-ui.test .` 构建测试程序。运行 netns.py、routed.py、mesh.py 时同时设置 `XNET_TEST_PIPE=/tmp/xnet-ui.test` 和 `XNET_SCREENSHOTS` 为已有输出目录，可以通过 MyGo 原生控件操作隔离网络、核对映射或测试邀请码重置。单独测试页面可用 `XNET_NATIVE_SHOTS=/tmp go test -count=1 -run TestNativePages .`。

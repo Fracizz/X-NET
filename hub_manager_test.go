@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"testing"
 	"x-net/internal/relay"
@@ -45,12 +44,4 @@ func TestHubDesktopManager(t *testing.T) {
 	if _, err = m.manage(ctx, "invite-a"); err == nil {
 		t.Fatal("session persisted after logout")
 	}
-}
-
-// Test-only adapter for Playwright. It receives JSON over stdio, not a network port.
-func TestDesktopPipe(t *testing.T) {
-	if os.Getenv("XNET_UI_PIPE") != "1" {
-		t.Skip("used only by UI test")
-	}
-	runTestPipe(t)
 }

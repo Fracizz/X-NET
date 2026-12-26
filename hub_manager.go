@@ -11,7 +11,7 @@ import (
 )
 
 // One unlocked desktop window. Never put the admin credential in network
-// status, local control responses, a saved client profile, or browser storage.
+// status, local control responses, or a saved client profile.
 type hubManager struct {
 	mu   sync.Mutex
 	code string
