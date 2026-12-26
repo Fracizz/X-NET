@@ -1,0 +1,19 @@
+[Unit]
+Description=X-Net multi-device relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=x-net-relay
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/x-net-relay
+UMask=0077
+Environment=XNET_RELAY_HOST=relay.example.com:16006
+ExecStart=/usr/local/bin/x-net-relay -host ${XNET_RELAY_HOST} -listen :16006 -data /var/lib/x-net-relay/relay.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

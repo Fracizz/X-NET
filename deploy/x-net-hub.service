@@ -1,0 +1,19 @@
+[Unit]
+Description=X-Net Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=x-net-hub
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/x-net-hub
+UMask=0077
+EnvironmentFile=/etc/x-net-hub.env
+ExecStart=/usr/local/bin/x-net hub -host ${XNET_PUBLIC} -listen ${XNET_LISTEN} -overlay ${XNET_OVERLAY} -data /var/lib/x-net-hub/hub.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

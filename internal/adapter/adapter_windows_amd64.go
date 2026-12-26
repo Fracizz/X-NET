@@ -1,0 +1,97 @@
+package adapter
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/tun"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
+)
+
+func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) {
+	table, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
+	if err != nil {
+		return nil, fmt.Errorf("读取 Windows 路由表失败：%w", err)
+	}
+	existing := make([]netip.Prefix, 0, len(table))
+	for _, r := range table {
+		existing = append(existing, r.DestinationPrefix.Prefix())
+	}
+	if err := validateMode(local, routes, existing, mesh); err != nil {
+		return nil, err
+	}
+
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return nil, errors.New("请退出并以管理员身份运行 X-Net，再加入网络以创建虚拟网卡")
+	}
+	adapters, err := winipcfg.GetAdaptersAddresses(windows.AF_UNSPEC, winipcfg.GAAFlagIncludeAllInterfaces)
+	if err != nil {
+		return nil, fmt.Errorf("读取 Windows 网卡列表失败：%w", err)
+	}
+	for _, ad := range adapters {
+		if strings.EqualFold(ad.FriendlyName(), name) {
+			return nil, errors.New("网卡 X-Net 已存在，请先检查是否另有 X-Net 实例运行")
+		}
+	}
+	if err := loadWintun(); err != nil {
+		return nil, fmt.Errorf("加载 Wintun 失败：%w", err)
+	}
+	dev, err := tun.CreateTUN(name, mtu)
+	if err != nil {
+		return nil, fmt.Errorf("创建 X-Net 虚拟网卡失败：%w", err)
+	}
+
+	id := winipcfg.LUID(dev.(*tun.NativeTun).LUID())
+	ip := netip.PrefixFrom(local, 32)
+	hasIP := false
+	var added []netip.Prefix
+	release := func() {
+		for _, route := range added {
+			_ = id.DeleteRoute(route, netip.IPv4Unspecified())
+		}
+		if hasIP {
+			_ = id.DeleteIPAddress(ip)
+		}
+	}
+	// Only undo operations that succeeded, including on partial setup.
+	ready := false
+	defer func() {
+		if !ready {
+			release()
+			_ = dev.Close()
+		}
+	}()
+
+	// The interface can briefly exist before Windows binds IPv4 to it.
+	iface, err := id.IPInterface(windows.AF_INET)
+	for i := 0; i < 20 && errors.Is(err, windows.ERROR_NOT_FOUND); i++ {
+		time.Sleep(100 * time.Millisecond)
+		iface, err = id.IPInterface(windows.AF_INET)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取虚拟 IPv4 接口失败：%w", err)
+	}
+	iface.NLMTU = mtu
+	iface.DadTransmits = 0
+	iface.RouterDiscoveryBehavior = winipcfg.RouterDiscoveryDisabled
+	if err = iface.Set(); err != nil {
+		return nil, fmt.Errorf("设置虚拟网卡 MTU 失败：%w", err)
+	}
+	if err = id.AddIPAddress(ip); err != nil {
+		return nil, fmt.Errorf("设置虚拟地址 %v 失败：%w", ip, err)
+	}
+	hasIP = true
+	for _, r := range routes {
+		if err = id.AddRoute(r, netip.IPv4Unspecified(), 0); err != nil {
+			return nil, fmt.Errorf("添加临时路由 %v 失败：%w", r, err)
+		}
+		added = append(added, r)
+	}
+	ready = true
+	return &Adapter{dev: dev, local: local, routes: slices.Clone(routes), release: release}, nil
+}

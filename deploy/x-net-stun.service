@@ -1,0 +1,14 @@
+[Unit]
+Description=X-Net STUN binding service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/local/bin/x-net-stun -listen :16005
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

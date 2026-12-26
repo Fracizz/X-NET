@@ -1,0 +1,16 @@
+dist/
+hub*.json
+/x-net.exe
+/x-net
+*.test
+*.log
+relay.json
+mesh.json
+mesh.dpapi
+mesh.*.lock
+X-Net-mesh-relay.txt
+X-Net-Hub-admin.txt
+
+/app_windows_amd64.syso
+__pycache__/
+*.pyc

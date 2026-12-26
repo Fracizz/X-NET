@@ -1,0 +1,240 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/netip"
+	"slices"
+	"sync"
+	"x-net/internal/meshrelay"
+	"x-net/internal/wire"
+)
+
+type MeshPeerView struct {
+	Name, Address, Fingerprint, Path  string
+	Online                            bool
+	Shared, Accepted, Offered, Active []Prefix
+}
+type MeshRelayView struct {
+	Host   string
+	Online bool
+}
+type MeshView struct {
+	Running, VirtualReady, AutoStart            bool
+	Name, Address, Listen, Fingerprint, Problem string
+	Card                                        string `json:",omitempty"`
+	Endpoints                                   []string
+	Peers                                       []MeshPeerView
+	Relays                                      []MeshRelayView
+}
+type meshManager struct {
+	mu      sync.Mutex
+	dir     string
+	c       MeshConfig
+	net     *meshNetwork
+	problem string
+}
+
+func meshFingerprint(key [32]byte) string {
+	sum := sha256.Sum256(key[:])
+	return hex.EncodeToString(sum[:12])
+}
+func (m *meshManager) view() MeshView {
+	c := m.c
+	s := MeshView{AutoStart: c.AutoStart, Running: m.net != nil, Name: c.Name, Listen: c.Listen, Problem: m.problem, Endpoints: c.Endpoints}
+	if !c.Address.IsValid() {
+		return s
+	}
+	s.Address = c.Address.String()
+	key, _ := wire.Public(c.Private)
+	s.Fingerprint = meshFingerprint(key)
+	if n := m.net; n != nil {
+		n.mu.RLock()
+		s.Problem = n.problem
+		n.mu.RUnlock()
+		a := n.tun.Load()
+		s.VirtualReady = a != nil && !a.Closed()
+	}
+	for i, code := range c.Relays {
+		h, _ := meshrelay.Validate(code)
+		s.Relays = append(s.Relays, MeshRelayView{h, m.net != nil && m.net.relays[i].Online()})
+	}
+	for i, spec := range c.Peers {
+		v := MeshPeerView{Name: spec.Name, Address: spec.Address.String(), Fingerprint: meshFingerprint(spec.Key), Path: "offline", Shared: spec.Shared, Accepted: spec.Accepted}
+		if n := m.net; n != nil {
+			p := n.peers[i]
+			p.mu.RLock()
+			if p.live() {
+				v.Online = true
+				v.Path = "relay"
+				if p.hint() != nil || p.ice.conn.Load() != nil || len(n.relays) == 0 {
+					v.Path = "direct"
+				}
+				v.Offered = p.offered
+				if s.VirtualReady {
+					v.Active = slices.Clone(p.active)
+				}
+			}
+			p.mu.RUnlock()
+		}
+		s.Peers = append(s.Peers, v)
+	}
+	return s
+}
+func (m *meshManager) stop() {
+	if m.net != nil {
+		m.net.close()
+		m.net = nil
+	}
+}
+func (p *profile) setupMesh(dir string) {
+	m := &p.mesh
+	m.dir = dir
+	c, e := loadMesh(dir)
+	if e != nil {
+		m.problem = e.Error()
+		return
+	}
+	m.c = c
+	if c.AutoStart {
+		p.restored = true
+		if err := p.upMesh(); err != nil {
+			m.problem = err.Error()
+		}
+	}
+}
+func (p *profile) upMesh() error {
+	m := &p.mesh
+	if m.net != nil {
+		return nil
+	}
+	if p.d.open == nil {
+		return errors.New("请使用标准客户端启动多设备模式")
+	}
+	if p.guard != nil {
+		if e := p.guard(); e != nil {
+			return e
+		}
+	}
+	if p.d.Status().Phase != "idle" || p.saved.Code != "" {
+		return errors.New("请先断开已保存的双端网络，再启动多设备网络")
+	}
+	n, e := openMeshNetwork(m.c)
+	if e != nil {
+		m.problem = e.Error()
+		return e
+	}
+	m.net = n
+	m.problem = ""
+	return nil
+}
+func (p *profile) meshCommand(args []string) (MeshView, error) {
+	m := &p.mesh
+	if len(args) == 0 {
+		return MeshView{}, errors.New("请使用 mesh status、init、card、add、up 或 down")
+	}
+	switch args[0] {
+	case "status":
+		return m.view(), nil
+	case "preview":
+		if len(args) != 2 {
+			return MeshView{}, errors.New("请提供设备卡")
+		}
+		peer, e := parseMeshCard(args[1])
+		if e != nil {
+			return MeshView{}, e
+		}
+		tmp := m.c
+		tmp.Peers = slices.Clone(m.c.Peers)
+		if e = tmp.edit([]string{"add", args[1]}); e != nil {
+			return MeshView{}, e
+		}
+		if e = validateMesh(tmp); e != nil {
+			return MeshView{}, e
+		}
+		return MeshView{Peers: []MeshPeerView{{Name: peer.Name, Address: peer.Address.String(), Fingerprint: meshFingerprint(peer.Key)}}}, nil
+	case "card":
+		_, code, e := meshEdit(m.dir, m.c, args)
+		return MeshView{Card: code}, e
+	case "up":
+		if len(args) != 1 || !m.c.Address.IsValid() {
+			return MeshView{}, errors.New("请先初始化多设备网络")
+		}
+		if e := p.upMesh(); e != nil {
+			return MeshView{}, e
+		}
+		return m.view(), nil
+	case "down":
+		m.stop()
+		if !m.c.AutoStart {
+			return m.view(), nil
+		}
+		args = []string{"autostart", "off"}
+	case "accept":
+		if len(args) != 3 {
+			return MeshView{}, errors.New("请指定对端和网段")
+		}
+		ip, e := netip.ParsePrefix(args[2])
+		if e != nil || !slices.ContainsFunc(m.view().Peers, func(v MeshPeerView) bool {
+			return v.Online && v.Address == args[1] && slices.Contains(v.Offered, ip)
+		}) {
+			return MeshView{}, errors.New("尚未收到该设备的有效共享授权")
+		}
+	case "autostart":
+		if len(args) == 2 && args[1] == "on" && m.net == nil {
+			return MeshView{}, errors.New("请先成功启动多设备网络")
+		}
+	}
+	next, _, e := meshEdit(m.dir, m.c, args)
+	if e != nil {
+		return MeshView{}, e
+	}
+	m.c = next
+	if m.net != nil && args[0] != "autostart" {
+		m.stop()
+		if e = p.upMesh(); e != nil {
+			return MeshView{}, e
+		}
+	}
+	return m.view(), nil
+}
+func (p *profile) dispatch(args []string) (any, error) {
+	m := &p.mesh
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(args) == 0 {
+		return nil, errors.New("缺少命令")
+	}
+	if args[0] == "mesh" {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.meshCommand(args[1:])
+	}
+	if args[0] == "status" {
+		s := p.d.Status()
+		v := m.view()
+		s.Mesh = &v
+		return s, nil
+	}
+	if m.net != nil {
+		s := m.view()
+		switch args[0] {
+		case "peers":
+			return s.Peers, nil
+		case "ping":
+			if len(args) == 2 && s.VirtualReady {
+				for _, v := range s.Peers {
+					if v.Online && v.Address == args[1] {
+						return systemPeerPing(v.Address)
+					}
+				}
+			}
+			return nil, errors.New("请指定在线设备的虚拟 IP")
+		default:
+			return nil, errors.New("多设备模式运行中，请使用 mesh 命令或先停止多设备网络")
+		}
+	}
+	return p.run(args)
+}
+func (p *profile) closeMesh() { p.mesh.mu.Lock(); defer p.mesh.mu.Unlock(); p.mesh.stop() }
