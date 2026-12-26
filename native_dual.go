@@ -212,51 +212,33 @@ func (s *desktopUI) dualPage(c *ui.Context) {
 	}
 }
 
-// choices explains the two exclusive modes before anything is configured.
 func (s *desktopUI) choices(c *ui.Context) {
-	choice := func(icon *ui.SVG, name, when string, steps []string, act func()) {
-		ui.Column(c).Basis(0).Grow(1).MinWidth(0).Children(func() {
-			card(c, func() {
-				tile(c, icon, 44, c.Theme().Accent)
-				ui.Text(c, name).FontSize(18).FontWeight(650)
-				muted(c, when)
-				line(c)
-				for i, step := range steps {
-					row(c, func() {
-						ui.Box(c).Size(22, 22).Radius(11).Shrink(0).Background(c.Theme().Background).Center().Children(func() {
-							ui.Textf(c, "%d", i+1).FontSize(12).FontWeight(600).TextColor(c.Theme().TextMuted)
-						})
-						ui.Text(c, step).Grow(1).MinWidth(0)
-					})
+	s.groupJoinCard(c)
+	m := s.state.Mesh
+	card(c, func() {
+		row(c, func() {
+			tile(c, iconMesh, 38, c.Theme().Accent)
+			group(c, func() {
+				title(c, "手动组网")
+				if m != nil && m.Address != "" {
+					muted(c, fmt.Sprintf("本机身份 %s，已添加 %d 台设备", m.Address, len(m.Peers)))
+				} else {
+					muted(c, "没有 Hub 时，可与对方互换设备卡。")
 				}
-				ui.Row(c).Padding(4, 0, 0, 0).Gap(8).Children(act)
 			})
+			if m != nil && m.Address != "" {
+				s.btn(c, "mesh-open", "管理设备", "quiet", func() { s.goPage("mesh") })
+				s.btn(c, "mesh-start", "启动网络", "", func() { s.meshApply("已启动多设备网络", "up") })
+			} else {
+				s.btn(c, "mesh-init", "创建本机身份", "", s.meshInit)
+			}
 		})
-	}
-	ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
-		choice(iconPC, "连接两台电脑", "已有自建 Hub，两端各用一枚邀请码。",
-			[]string{"向 Hub 管理员要一枚邀请码", "在这里输入邀请码", "另一台也加入后自动连通"}, func() {
-				s.btn(c, "join", "输入邀请码", "primary", s.dualJoin)
-			})
-		m := s.state.Mesh
-		if m == nil || m.Address == "" {
-			choice(iconMesh, "连接多台设备", "三台及以上，或者没有 Hub。",
-				[]string{"为这台电脑创建身份", "与对方互换设备卡", "核对指纹后启动网络"}, func() {
-					s.btn(c, "mesh-init", "创建本机身份", "primary", s.meshInit)
-				})
-			return
-		}
-		choice(iconMesh, "连接多台设备", fmt.Sprintf("本机身份 %s，已添加 %d 台设备。", m.Address, len(m.Peers)),
-			[]string{"与对方互换设备卡", "核对指纹后添加设备", "启动网络，通过虚拟 IP 互访"}, func() {
-				s.btn(c, "mesh-start", "启动网络", "primary", func() { s.meshApply("已启动多设备网络", "up") })
-				s.btn(c, "mesh-open", "管理设备", "", func() { s.goPage("mesh") })
-			})
-	})
-	row(c, func() {
-		muted(c, "两种方式同时只能启用一种，以后可以切换。")
-		spacer(c)
-		muted(c, "你是 Hub 管理员？")
-		s.btn(c, "to-hub", "去分发邀请码", "quiet", func() { s.goPage("hub") })
+		line(c)
+		row(c, func() {
+			tile(c, iconPC, 38, c.Theme().Accent)
+			group(c, func() { title(c, "双端网络"); muted(c, "已有设备 A 或 B 的专属邀请码时使用。") })
+			s.btn(c, "join", "输入邀请码", "", s.dualJoin)
+		})
 	})
 }
 

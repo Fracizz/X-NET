@@ -115,6 +115,8 @@ type Hub struct {
 	clients     [2]*client
 	path, admin string
 	tokens      [2]string
+	group       string
+	members     []registration
 	// Codes is the immutable startup snapshot for the local -codes command.
 	// Live credentials are held separately under mu and may be rotated.
 	Codes [2]Invite
@@ -153,6 +155,8 @@ type config struct {
 	Key, Cert []byte
 	Tokens    [2]string
 	Admin     string
+	Group     string
+	Members   []registration `json:",omitempty"`
 	Overlay   netip.Prefix
 }
 
@@ -222,15 +226,21 @@ func LoadNetwork(path, host, overlay string) (*Hub, error) {
 	if err != nil || !ed25519.PrivateKey(cfg.Key).Public().(ed25519.PublicKey).Equal(cert.PublicKey) {
 		return nil, errors.New("Hub 证书与身份文件不匹配")
 	}
-	migrate := cfg.Admin == ""
-	if migrate {
+	migrate := cfg.Admin == "" || cfg.Group == ""
+	if cfg.Group == "" {
+		cfg.Group = newSecret()
+	}
+	if err := validateGroup(cfg); err != nil {
+		return nil, err
+	}
+	if cfg.Admin == "" {
 		cfg.Admin = newSecret()
 	}
 	if !validSecret(cfg.Admin) || cfg.Admin == cfg.Tokens[0] || cfg.Admin == cfg.Tokens[1] {
 		return nil, errors.New("Hub 管理密钥无效")
 	}
 	h := &Hub{
-		path: path, admin: cfg.Admin, tokens: cfg.Tokens,
+		path: path, admin: cfg.Admin, tokens: cfg.Tokens, group: cfg.Group, members: cfg.Members,
 		TLS: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{{Certificate: [][]byte{cfg.Cert}, PrivateKey: ed25519.PrivateKey(cfg.Key)}},
@@ -264,6 +274,10 @@ func (i Invite) matches(headers http.Header) bool {
 }
 
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == groupPath {
+		h.groupHTTP(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, managePath) {
 		h.manageHTTP(w, r)
 		return

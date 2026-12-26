@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"sync"
@@ -39,8 +40,28 @@ func (s *server) handle(ctx context.Context, raw net.Conn) {
 	if conn.HandshakeContext(ctx) != nil || conn.ConnectionState().NegotiatedProtocol != protocol {
 		return
 	}
+	s.route(ctx, conn, func(_ key, secret []byte) bool { return hmac.Equal(secret, s.secret) })
+}
+
+// Attach multiplexes the existing encrypted packet relay with the Hub's HTTPS
+// service. Each member has its own credential bound to its WireGuard public key.
+func Attach(h *http.Server, allow func([32]byte, []byte) bool) {
+	s := server{peers: make(map[key]*destination)}
+	h.TLSConfig = h.TLSConfig.Clone()
+	h.TLSConfig.NextProtos = []string{"http/1.1", protocol}
+	h.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
+		protocol: func(_ *http.Server, c *tls.Conn, _ http.Handler) {
+			defer c.Close()
+			if c.SetDeadline(time.Now().Add(handshakeTimeout)) == nil {
+				s.route(context.Background(), c, allow)
+			}
+		},
+	}
+}
+
+func (s *server) route(ctx context.Context, conn *tls.Conn, allow func(key, []byte) bool) {
 	var hello [64]byte
-	if _, err := io.ReadFull(conn, hello[:]); err != nil || !hmac.Equal(hello[:32], s.secret) {
+	if _, err := io.ReadFull(conn, hello[:]); err != nil || !allow(key(hello[32:]), hello[:32]) {
 		return
 	}
 	self := key(hello[32:])

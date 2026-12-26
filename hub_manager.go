@@ -38,7 +38,7 @@ func (m *hubManager) manage(ctx context.Context, action string) (relay.Managemen
 		return relay.Management{}, errors.New("请先输入 Hub 管理码")
 	}
 	switch action {
-	case "status", "rotate-a", "rotate-b", "invite-a", "invite-b":
+	case "status", "group", "rotate-a", "rotate-b", "invite-a", "invite-b":
 	default:
 		return relay.Management{}, errors.New("未知的 Hub 操作")
 	}

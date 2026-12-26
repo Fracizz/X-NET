@@ -21,6 +21,7 @@ type MeshRelayView struct {
 	Online bool
 }
 type MeshView struct {
+	Managed                                     bool
 	Running, VirtualReady, AutoStart            bool
 	Name, Address, Listen, Fingerprint, Problem string
 	Card                                        string `json:",omitempty"`
@@ -29,11 +30,13 @@ type MeshView struct {
 	Relays                                      []MeshRelayView
 }
 type meshManager struct {
-	mu      sync.Mutex
-	dir     string
-	c       MeshConfig
-	net     *meshNetwork
-	problem string
+	mu          sync.Mutex
+	dir         string
+	c           MeshConfig
+	net         *meshNetwork
+	problem     string
+	managed     bool
+	syncProblem string
 }
 
 func meshFingerprint(key [32]byte) string {
@@ -42,7 +45,7 @@ func meshFingerprint(key [32]byte) string {
 }
 func (m *meshManager) view() MeshView {
 	c := m.c
-	s := MeshView{AutoStart: c.AutoStart, Running: m.net != nil, Name: c.Name, Listen: c.Listen, Problem: m.problem, Endpoints: c.Endpoints}
+	s := MeshView{Managed: m.managed, AutoStart: c.AutoStart, Running: m.net != nil, Name: c.Name, Listen: c.Listen, Problem: m.problem, Endpoints: c.Endpoints}
 	if !c.Address.IsValid() {
 		return s
 	}
@@ -55,6 +58,9 @@ func (m *meshManager) view() MeshView {
 		n.mu.RUnlock()
 		a := n.tun.Load()
 		s.VirtualReady = a != nil && !a.Closed()
+	}
+	if m.syncProblem != "" {
+		s.Problem = m.syncProblem + " " + s.Problem
 	}
 	for i, code := range c.Relays {
 		h, _ := meshrelay.Validate(code)
@@ -83,6 +89,7 @@ func (m *meshManager) view() MeshView {
 	return s
 }
 func (m *meshManager) stop() {
+	m.syncProblem = ""
 	if m.net != nil {
 		m.net.close()
 		m.net = nil
@@ -91,7 +98,16 @@ func (m *meshManager) stop() {
 func (p *profile) setupMesh(dir string) {
 	m := &p.mesh
 	m.dir = dir
-	c, e := loadMesh(dir)
+	c, e := loadMesh(m.groupDir())
+	if e == nil && c.Address.IsValid() {
+		if len(c.Relays) != 1 {
+			m.problem = "Hub 设备配置不完整"
+			return
+		}
+		m.managed = true
+	} else if e == nil {
+		c, e = loadMesh(dir)
+	}
 	if e != nil {
 		m.problem = e.Error()
 		return
@@ -109,6 +125,22 @@ func (p *profile) upMesh() error {
 	if m.net != nil {
 		return nil
 	}
+	if err := p.checkMeshStart(); err != nil {
+		return err
+	}
+	n, e := openMeshNetwork(m.c)
+	if e != nil {
+		m.problem = e.Error()
+		return e
+	}
+	m.net = n
+	m.problem = ""
+	if m.managed {
+		go p.watchGroup(n)
+	}
+	return nil
+}
+func (p *profile) checkMeshStart() error {
 	if p.d.open == nil {
 		return errors.New("请使用标准客户端启动多设备模式")
 	}
@@ -120,19 +152,36 @@ func (p *profile) upMesh() error {
 	if p.d.Status().Phase != "idle" || p.saved.Code != "" {
 		return errors.New("请先断开已保存的双端网络，再启动多设备网络")
 	}
-	n, e := openMeshNetwork(m.c)
-	if e != nil {
-		m.problem = e.Error()
-		return e
-	}
-	m.net = n
-	m.problem = ""
 	return nil
 }
 func (p *profile) meshCommand(args []string) (MeshView, error) {
 	m := &p.mesh
 	if len(args) == 0 {
 		return MeshView{}, errors.New("请使用 mesh status、init、card、add、up 或 down")
+	}
+	if args[0] == "join" || args[0] == "leave" || args[0] == "rename" {
+		if e := p.groupCommand(args); e != nil {
+			return MeshView{}, e
+		}
+		return m.view(), nil
+	}
+	switch args[0] {
+	case "share", "unshare", "accept", "drop":
+		if len(args) == 4 {
+			if !m.managed || !slices.ContainsFunc(m.c.Peers, func(peer MeshPeer) bool {
+				return peer.Address.String() == args[1] && meshFingerprint(peer.Key) == args[3]
+			}) {
+				return MeshView{}, errors.New("设备身份已变更，请重新确认授权")
+			}
+			args = args[:3]
+		}
+	}
+	if m.managed {
+		switch args[0] {
+		case "status", "up", "down", "autostart", "share", "unshare", "accept", "drop":
+		default:
+			return MeshView{}, errors.New("当前设备由 Hub 管理，设备列表会自动同步")
+		}
 	}
 	switch args[0] {
 	case "status":
@@ -155,7 +204,7 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 		}
 		return MeshView{Peers: []MeshPeerView{{Name: peer.Name, Address: peer.Address.String(), Fingerprint: meshFingerprint(peer.Key)}}}, nil
 	case "card":
-		_, code, e := meshEdit(m.dir, m.c, args)
+		_, code, e := meshEdit(m.storageDir(), m.c, args)
 		return MeshView{Card: code}, e
 	case "up":
 		if len(args) != 1 || !m.c.Address.IsValid() {
@@ -186,7 +235,7 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 			return MeshView{}, errors.New("请先成功启动多设备网络")
 		}
 	}
-	next, _, e := meshEdit(m.dir, m.c, args)
+	next, _, e := meshEdit(m.storageDir(), m.c, args)
 	if e != nil {
 		return MeshView{}, e
 	}

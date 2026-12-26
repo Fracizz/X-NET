@@ -36,6 +36,10 @@ func (s *desktopUI) meshCard() {
 
 func (s *desktopUI) meshActions(c *ui.Context) {
 	m := s.state.Mesh
+	if m != nil && m.Managed {
+		s.groupActions(c, m)
+		return
+	}
 	if m == nil || m.Address == "" {
 		s.btn(c, "mesh-init", "创建本机身份", "primary", s.meshInit)
 		return
@@ -57,6 +61,9 @@ func (s *desktopUI) meshActions(c *ui.Context) {
 }
 
 func meshSummary(m *MeshView) string {
+	if m.Managed && !m.Running {
+		return "Hub 网络已停止"
+	}
 	if !m.Running {
 		return fmt.Sprintf("网络已停止，共 %d 台设备", len(m.Peers))
 	}
@@ -65,6 +72,9 @@ func meshSummary(m *MeshView) string {
 		if p.Online {
 			online++
 		}
+	}
+	if m.Managed {
+		return fmt.Sprintf("共有 %d 台设备，已连接 %d 台其他设备", len(m.Peers)+1, online)
 	}
 	return fmt.Sprintf("%d 台在线，共 %d 台", online, len(m.Peers))
 }
@@ -94,14 +104,26 @@ func (s *desktopUI) addMeshPeer() {
 		})
 }
 
+// The roster can change while a confirmation dialog is open. Bind the
+// operation to the peer shown in that dialog, including after IP reuse.
+func (s *desktopUI) grantArgs(peer MeshPeerView, action, prefix string) []string {
+	args := []string{action, peer.Address, prefix}
+	if s.state.Mesh != nil && s.state.Mesh.Managed {
+		args = append(args, peer.Fingerprint)
+	}
+	return args
+}
+
 func (s *desktopUI) shareMeshRoute(peer MeshPeerView) {
+	args := s.grantArgs(peer, "share", "")
 	s.ask("共享网段", "仅向 "+peer.Name+"（"+peer.Address+"）授权。单个 IP 将按 /32 共享，授权会保存在本机。", "确认共享", false,
 		[]inputField{{Label: "选择或输入内网目标", Placeholder: "192.168.252.17 或 192.168.252.0/24", Candidates: s.state.Candidates}}, func(v []string) {
 			target := v[0]
 			if !strings.Contains(target, "/") {
 				target += "/32"
 			}
-			s.meshApply("已向 "+peer.Name+" 共享 "+target, "share", peer.Address, target)
+			args[2] = target
+			s.meshApply("已向 "+peer.Name+" 共享 "+target, args...)
 		})
 }
 
@@ -121,21 +143,12 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 	}
 	note(c, m.Problem)
 	if m.Address == "" {
-		card(c, func() {
-			title(c, "连接你的设备")
-			for i, step := range []string{
-				"在每台电脑上创建身份，分配不同的虚拟 IP。",
-				"双方互换设备卡并核对公钥指纹。",
-				"跨网络无法直连时，双方添加同一个 TCP 中继。",
-				"启动网络后即可通过虚拟 IP 互访，按需向指定设备共享网段。",
-			} {
-				line(c)
-				row(c, func() {
-					ui.Textf(c, "%02d", i+1).FontSize(14).Bold().TextColor(c.Theme().Accent)
-					body(c, step)
-				})
-			}
-		})
+		if s.choosing() {
+			s.groupJoinCard(c)
+		} else {
+			note(c, "请先断开双端网络或卸载开机服务，再加入 Hub 网络。")
+		}
+		muted(c, "没有 Hub 时，点击「创建本机身份」，与对方互换设备卡后手动组网。")
 		return
 	}
 	if s.service.Installed {
@@ -146,11 +159,19 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 	if m.Running && !m.VirtualReady {
 		note(c, "虚拟网卡未就绪，暂时不能通过虚拟 IP 互访。请确认以管理员身份运行，再停止并重新启动网络。")
 	}
+	if m.Managed {
+		s.groupLocal(c, m)
+	}
 	t := c.Theme()
 	ui.Column(c).FillWidth().Shrink(0).Background(t.Surface).Radius(12).Border(1, t.Border).Children(func() {
 		if len(m.Peers) == 0 {
 			ui.Column(c).FillWidth().Padding(34, 18).Gap(10).AlignItems(ui.Center).Children(func() {
 				tile(c, iconMesh, 44, t.Accent)
+				if m.Managed {
+					title(c, "等待其他设备加入")
+					muted(c, "在其他设备的「概览」粘贴同一份组网码，设备会自动出现在这里。")
+					return
+				}
 				title(c, "还没有添加设备")
 				muted(c, "把「我的设备卡」发给对方，再添加对方的设备卡。双方都添加后才能连接。")
 			})
@@ -162,6 +183,9 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 			s.meshPeer(c, p)
 		}
 	})
+	if m.Managed {
+		return
+	}
 	if s.page != "mesh" {
 		s.btn(c, "mesh-transport", "管理直连地址和中继", "quiet", func() { s.goPage("mesh"); s.showLinks = true })
 		return
@@ -236,7 +260,10 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 			s.btn(c, key+"-share", "共享网段", "", func() { s.shareMeshRoute(p) })
 			s.more(c, key+"-more", p.Name+" 的更多操作", func(menu *ui.Menu) {
 				if menu.Item("查看公钥指纹").Chosen() {
-					s.reveal(p.Name+" 的公钥指纹", "请与对方「我的设备卡」中显示的指纹核对，两者应完全一致。", p.Fingerprint)
+					s.reveal(p.Name+" 的公钥指纹", "请与对方的本机公钥指纹核对，两者应完全一致。", p.Fingerprint)
+				}
+				if s.state.Mesh.Managed {
+					return
 				}
 				menu.Separator()
 				if menu.Item("移除设备").Danger().Chosen() {
@@ -274,13 +301,13 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 				}
 			}
 			subnet(key+"-route-"+cidr, "接入", cidr, status, accepted, active, func() {
-				s.confirmMesh(label, p.Name+"（"+p.Address+"） · "+cidr+"\n接入设置会保存在本机。", accepted, cmd, p.Address, cidr)
+				s.confirmMesh(label, p.Name+"（"+p.Address+"） · "+cidr+"\n接入设置会保存在本机。", accepted, s.grantArgs(p, cmd, cidr)...)
 			})
 		}
 		for _, prefix := range p.Shared {
 			cidr := prefix.String()
 			subnet(key+"-unshare-"+cidr, "共享", cidr, "我共享给对方", true, true, func() {
-				s.confirmMesh("撤销共享", p.Name+"（"+p.Address+"）将无法再通过本机访问 "+cidr+"。", true, "unshare", p.Address, cidr)
+				s.confirmMesh("撤销共享", p.Name+"（"+p.Address+"）将无法再通过本机访问 "+cidr+"。", true, s.grantArgs(p, "unshare", cidr)...)
 			})
 		}
 	})

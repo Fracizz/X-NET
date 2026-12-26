@@ -88,6 +88,25 @@ func TestLiveNative(t *testing.T) {
 		wait()
 	}
 	switch mode {
+	case "group":
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.SetClipboard(strings.TrimSpace(string(data)))
+		click("粘贴并加入")
+		if s.state.Mesh == nil || !s.state.Mesh.Managed || !s.state.Mesh.Running || s.state.Mesh.Name != computerName() || s.groupInput != "" {
+			t.Fatal("Hub auto-join failed", s.notice)
+		}
+	case "rename":
+		click("重命名")
+		v.Key(ui.Cmd, ui.KeyA)
+		v.Type("办公室")
+		click("保存名称")
+		if s.state.Mesh.Name != "办公室" {
+			t.Fatal("name not updated", s.notice)
+		}
+		nativeShot(t, v, "live-group")
 	case "mesh":
 		click("多设备组网")
 		if !v.HasText("2 台在线，共 2 台") {

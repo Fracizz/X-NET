@@ -34,17 +34,36 @@ func (s *desktopUI) managePage(c *ui.Context) {
 	if m == nil {
 		card(c, func() {
 			title(c, "管理自建 Hub")
-			body(c, "查看双端网络的设备状态、分发邀请码，或撤销一台设备的访问权限。")
+			body(c, "获取多台设备共用的组网码，查看成员或管理双端邀请码。")
 			row(c, func() {
 				s.btn(c, "login-hub", "输入管理码", "primary", s.loginHub)
 			})
 		})
-		muted(c, "只需入网时，请在「概览」使用设备 A 或 B 的邀请码。")
+		muted(c, "只需加入网络时，在「概览」粘贴组网码即可。")
 		return
 	}
 
 	if s.hubProblem != "" {
 		note(c, "刷新失败，以下为上次状态。"+s.hubProblem)
+	}
+	if m.GroupEnabled {
+		card(c, func() {
+			row(c, func() {
+				group(c, func() {
+					title(c, "多设备网络")
+					muted(c, fmt.Sprintf("已加入 %d / 17 台设备 · 所有设备使用同一份组网码", len(m.Members)))
+				})
+				s.btn(c, "group-invite", "查看组网码", "primary", func() { s.hubCommand("group", "group") })
+			})
+			for _, v := range m.Members {
+				line(c)
+				row(c, func() {
+					ui.Text(c, v.Name).SingleLine().Grow(1).MinWidth(0).Tooltip(v.Name)
+					body(c, v.Address.String())
+				})
+			}
+		})
+		title(c, "双端网络")
 	}
 	online := 0
 	for _, slot := range m.Slots {
@@ -170,6 +189,10 @@ func (s *desktopUI) hubCommand(action, slot string) {
 		invite := result.Invite
 		result.Invite = ""
 		s.hub, s.hubProblem = &result, ""
+		if action == "group" {
+			s.reveal("Hub 组网码", "仅分享给可信设备。持有码的人可以加入网络并访问成员虚拟 IP 上开放的服务。请留意剪贴板历史。", invite)
+			return
+		}
 		if slot == "" {
 			s.toast("Hub 状态已更新")
 			return

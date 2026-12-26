@@ -54,11 +54,15 @@ type Desk struct {
 	done  chan struct{}
 }
 
-func newDesk() *Desk {
+func computerName() string {
 	name, _ := os.Hostname()
 	if !validName(name) {
 		name = "我的电脑"
 	}
+	return name
+}
+func newDesk() *Desk {
+	name := computerName()
 	return &Desk{open: openSystemPort, state: State{Name: name, Phase: "idle"}, cfg: runConfig{name: name}}
 }
 func validName(s string) bool {

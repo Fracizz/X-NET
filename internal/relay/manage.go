@@ -18,10 +18,12 @@ const managePath = "/v1/manage/"
 const adminPrefix = "xna1."
 
 type Management struct {
-	Host    string
-	Overlay string
-	Slots   [2]SlotStatus
-	Invite  string `json:",omitempty"`
+	Host         string
+	Overlay      string
+	Slots        [2]SlotStatus
+	GroupEnabled bool     `json:",omitempty"`
+	Members      []Member `json:",omitempty"`
+	Invite       string   `json:",omitempty"`
 }
 
 // The counters measure successfully relayed WireGuard datagrams in the
@@ -74,7 +76,7 @@ func pinnedTLS(expected string) *tls.Config {
 
 func supported(action string) bool {
 	switch action {
-	case "status", "invite-a", "invite-b", "rotate-a", "rotate-b":
+	case "status", "group", "invite-a", "invite-b", "rotate-a", "rotate-b":
 		return true
 	}
 	return false
@@ -148,8 +150,10 @@ func (h *Hub) manageHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) manage(action string) (Management, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	out := Management{Host: h.Codes[0].Host, Overlay: h.Codes[0].Overlay.String()}
-	if action != "status" {
+	out := Management{GroupEnabled: true, Members: h.roster(), Host: h.Codes[0].Host, Overlay: h.Codes[0].Overlay.String()}
+	if action == "group" {
+		out.Invite = h.GroupCode()
+	} else if action != "status" {
 		n := 0
 		if strings.HasSuffix(action, "-b") {
 			n = 1

@@ -46,6 +46,7 @@ type desktopUI struct {
 	peers                              []agent.Peer
 	loaded                             bool
 	chosen                             string
+	groupInput, groupError             string
 	failed, showDetails, showLinks     bool
 }
 
@@ -139,7 +140,11 @@ func (s *desktopUI) apply(message string, args ...string) {
 func (s *desktopUI) meshApply(message string, args ...string) {
 	s.run(func() error { _, err := s.backend.Mesh(args); return err }, func() { s.toast(message) })
 }
-func (s *desktopUI) goPage(name string) { s.page = name; s.notice = "" }
+func (s *desktopUI) goPage(name string) {
+	s.page = name
+	s.notice = ""
+	s.groupInput, s.groupError = "", ""
+}
 func (s *desktopUI) showError(err error) {
 	if s.modal != nil {
 		s.modal.problem = err.Error()
@@ -324,6 +329,9 @@ func (s *desktopUI) view(c *ui.Context) {
 			if s.service.Installed {
 				name, status, online = "开机服务", s.service.State, s.service.Running
 			}
+			if m != nil && m.Managed && !running && s.choosing() {
+				name, status = m.Name, "网络已停止"
+			}
 			if running {
 				name, status, online = m.Name, m.Address, m.VirtualReady
 			}
@@ -339,8 +347,10 @@ func (s *desktopUI) view(c *ui.Context) {
 		}
 		summary := ""
 		switch {
+		case s.page == "overview" && m != nil && m.Managed:
+			summary = meshSummary(m)
 		case s.page == "overview" && s.choosing():
-			heading, summary = "开始组网", "先选一种连接方式"
+			heading = "开始组网"
 		case m != nil && m.Address != "" && (s.page == "mesh" || running && (s.page == "overview" || s.page == "network")):
 			summary = meshSummary(m)
 		}
@@ -351,7 +361,7 @@ func (s *desktopUI) view(c *ui.Context) {
 		case "ai":
 			act, page = s.aiActions, s.aiPage
 		default:
-			if s.page == "mesh" || running {
+			if s.page == "mesh" || running || (s.page == "overview" && s.choosing() && m != nil && m.Managed) {
 				act, page = s.meshActions, s.meshPage
 			}
 		}

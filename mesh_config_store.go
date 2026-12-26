@@ -105,6 +105,9 @@ func saveMesh(dir string, old, next MeshConfig) error {
 	if reflect.DeepEqual(current, next) {
 		return nil
 	}
+	if !next.Address.IsValid() {
+		return os.Remove(path)
+	}
 	raw, err := json.Marshal(meshRecord{1, next, next.Private[:], next.Relays})
 	if err != nil {
 		return err

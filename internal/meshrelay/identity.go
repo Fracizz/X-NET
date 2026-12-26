@@ -189,3 +189,16 @@ func (c credential) clientTLS() *tls.Config {
 		},
 	}
 }
+
+// DeviceCode carries one Hub member's relay credential, never the group code.
+func DeviceCode(host string, pin, secret []byte) (string, error) {
+	b, _ := json.Marshal(credential{host, pin, secret})
+	code := prefix + base64.RawURLEncoding.EncodeToString(b)
+	_, err := Validate(code)
+	return code, err
+}
+
+func DeviceCredentials(code string) (host string, pin, secret []byte, err error) {
+	c, err := parse(code)
+	return c.Host, c.Pin, c.Secret, err
+}

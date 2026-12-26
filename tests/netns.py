@@ -177,6 +177,74 @@ def run(binary, base, cleanup):
     addr = HUB + ":16004"
     args = ["hub", "-listen", addr, "-host", addr, "-overlay", "10.93.1.8/30",
             "-data", str(base / "hub.json")]
+    if os.environ.get("XNET_GROUP_TEST") == "1":
+        # Normally force the integrated relay to test it independently of ICE.
+        relay_only = os.environ.get("XNET_GROUP_DIRECT") != "1"
+        pair("hub", "lan", "198.18.3")
+        cmd("lan", "ip", "route", "add", HUB + "/32", "via", "198.18.3.1")
+        code = cli("hub", *args, "-group-code")
+        assert code.startswith("xnh1.")
+        hub = service("hub", binary, *args)
+        started(hub, lambda: addr in cmd("hub", "ss", "-H", "-lnt"))
+        def launch(node):
+            proc = service(node, "env", "XNET_RELAY_ONLY=" + str(int(relay_only)), binary, "daemon")
+            started(proc, lambda: (base / node / ".ipc" / "ctl").is_socket())
+            return proc
+        def group_ready(node, count=2):
+            return wait(node, lambda s: s["Mesh"]["VirtualReady"]
+                        and len(s["Mesh"]["Peers"] or []) == count
+                        and all(p["Online"] and (not relay_only or p["Path"] == "relay") for p in s["Mesh"]["Peers"]))["Mesh"]
+        def native(mode, data=""):
+            subprocess.run([*nodes["b"], os.environ["XNET_TEST_PIPE"], "-test.run=^TestLiveNative$"],
+                           env={**env("b"), "XNET_NATIVE_SHOTS": os.getenv("XNET_SCREENSHOTS", ""),
+                                "XNET_NATIVE_MODE": mode}, input=data, text=True, check=True, timeout=30)
+        devices = ("a", "b", "lan")
+        clients, addresses = {}, {}
+        for node in devices:
+            clients[node] = launch(node)
+            if node == "b" and os.getenv("XNET_TEST_PIPE"):
+                native("group", code)
+                result = cli(node, "mesh", "status")
+            else:
+                result = cli(node, "mesh", "join", "-", data=code)
+            assert code not in result and "xnr1." not in result
+            view = json.loads(result)
+            assert view["Managed"] and view["Running"] and view["AutoStart"]
+            assert view["Name"] == socket.gethostname()
+            addresses[node] = view["Address"]
+        assert len(set(addresses.values())) == 3
+        for node in devices:
+            group_ready(node)
+        for node in devices:
+            for other in devices:
+                if other != node:
+                    cli(node, "ping", addresses[other])
+        print("PASS: one shared code, three clients, six live paths", flush=True)
+        if os.getenv("XNET_TEST_PIPE"):
+            native("rename")
+        else:
+            cli("b", "mesh", "rename", "办公室")
+        for node in ("a", "lan"):
+            wait(node, lambda s: any(p["Address"] == addresses["b"] and p["Name"] == "办公室"
+                                     for p in s["Mesh"]["Peers"]))
+        stop(clients["b"])
+        stop(hub)
+        hub = service("hub", binary, *args)
+        started(hub, lambda: addr in cmd("hub", "ss", "-H", "-lnt"))
+        launch("b")
+        view = group_ready("b")
+        assert view["Name"] == "办公室" and view["Address"] == addresses["b"]
+        cli("a", "mesh", "share", addresses["b"], "192.168.23.0/24")
+        wait("b", lambda s: any(p["Offered"] == ["192.168.23.0/24"] for p in s["Mesh"]["Peers"]))
+        assert all(not p["Offered"] for p in group_ready("lan")["Peers"])
+        cli("b", "mesh", "leave")
+        for node in ("a", "lan"):
+            assert not group_ready(node, 1)["Peers"][0]["Shared"]
+        cli("b", "mesh", "join", "-", data=code)
+        assert all(not p["Shared"] for p in group_ready("a")["Peers"])
+        print("PASS: rename, client and Hub restart, targeted grants, leave and rejoin", flush=True)
+        return
+
     codes = [line.split()[1] for line in cli("hub", *args, "-codes").splitlines()]
     hub = service("hub", binary, *args)
     started(hub, lambda: addr in cmd("hub", "ss", "-H", "-lnt"))
