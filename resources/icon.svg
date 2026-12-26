@@ -1,12 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- app.ico 的矢量源稿：两条线路在中间交汇成 X -->
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#3f78f5"/><stop offset="1" stop-color="#1a43b8"/></linearGradient>
-    <mask id="gap"><rect width="1024" height="1024" fill="#fff"/><path d="M282 276C489 276 535 748 742 748" fill="none" stroke="#000" stroke-width="214" stroke-linecap="round"/></mask>
-  </defs>
-  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
-  <g fill="none" stroke-width="130" stroke-linecap="round">
-    <path d="M282 748C489 748 535 276 742 276" stroke="#a9c4ff" mask="url(#gap)"/>
-    <path d="M282 276C489 276 535 748 742 748" stroke="#fff"/>
-  </g>
+  <!-- app.ico 的矢量源稿：圆环是网络，缺口处的圆点是刚接入的设备 -->
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fffdf9"/><stop offset="1" stop-color="#f5ede1"/></linearGradient></defs>
+  <rect x="7" y="7" width="1010" height="1010" rx="263" fill="url(#bg)" stroke="#e2d6c3" stroke-width="14"/>
+  <path d="M747.9 520.2A236 236 0 1 1 503.8 276.1" fill="none" stroke="#26272d" stroke-width="124" stroke-linecap="round"/>
+  <circle cx="678.9" cy="345.1" r="90" fill="#ff6b4a"/>
 </svg>
