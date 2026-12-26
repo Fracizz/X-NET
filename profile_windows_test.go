@@ -23,7 +23,7 @@ func TestWindowsProfile(t *testing.T) {
 }
 
 func TestTrayImage(t *testing.T) {
-	cfg, err := png.DecodeConfig(bytes.NewReader(trayImage(appIcons)))
+	cfg, err := png.DecodeConfig(bytes.NewReader(iconFrame(appIcons, 32)))
 	if err != nil || cfg.Width != 32 || cfg.Height != 32 {
 		t.Fatal("invalid tray icon")
 	}

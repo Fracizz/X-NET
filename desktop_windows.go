@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	_ "embed"
-	"encoding/binary"
 	"errors"
 	"github.com/egoist/mygo/ui"
 	"time"
@@ -16,32 +14,6 @@ import (
 
 	"x-net/internal/agent"
 )
-
-//go:embed resources/app.ico
-var appIcons []byte
-
-// MyGo expects PNG. Use the embedded 32x32 frame from the existing ICO.
-func trayImage(ico []byte) []byte {
-	if len(ico) < 6 {
-		return nil
-	}
-	for i, n := 0, int(binary.LittleEndian.Uint16(ico[4:])); i < n; i++ {
-		off := 6 + 16*i
-		if off+16 > len(ico) {
-			return nil
-		}
-		frame := ico[off : off+16]
-		if frame[0] != 32 || frame[1] != 32 {
-			continue
-		}
-		start := uint64(binary.LittleEndian.Uint32(frame[12:]))
-		end := start + uint64(binary.LittleEndian.Uint32(frame[8:]))
-		if end <= uint64(len(ico)) {
-			return ico[start:end]
-		}
-	}
-	return nil
-}
 
 // Panel keeps native actions separate from saved credentials.
 type Panel struct {
@@ -115,7 +87,7 @@ func desktop(p *profile) error {
 			mygo.Separator(),
 			{Label: "退出 X-Net", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 		})
-		tray, err := mygo.NewTray(mygo.TrayOptions{ID: "main", Icon: trayImage(appIcons), ToolTip: "X-Net", Menu: menu})
+		tray, err := mygo.NewTray(mygo.TrayOptions{ID: "main", Icon: iconFrame(appIcons, 32), ToolTip: "X-Net", Menu: menu})
 		if err != nil {
 			panel.trayFailed.Store(true)
 		} else {
@@ -125,7 +97,7 @@ func desktop(p *profile) error {
 		hidden := tray != nil && prefs.Tray && prefs.Problem == "" && mygo.App.WasOpenedAtLogin()
 		w = mygo.NewWindow(mygo.WindowOptions{
 			Title: "X-Net", Content: ui.View(view.view), Width: 1120, Height: 740, MinWidth: 860, MinHeight: 590,
-			BackgroundColor: "#f4f5f4", Hidden: hidden,
+			BackgroundColor: "#f5f7fb", Hidden: hidden,
 		})
 		view.post = func(fn func()) {
 			w.Update(func() {

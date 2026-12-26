@@ -39,7 +39,7 @@ func (s *desktopUI) managePage(c *ui.Context) {
 				s.btn(c, "login-hub", "输入管理码", "primary", s.loginHub)
 			})
 		})
-		muted(c, "只需入网时，请在「网络概览」使用设备 A 或 B 的邀请码。")
+		muted(c, "只需入网时，请在「概览」使用设备 A 或 B 的邀请码。")
 		return
 	}
 

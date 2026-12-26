@@ -46,6 +46,7 @@ type desktopUI struct {
 	peers                              []agent.Peer
 	loaded                             bool
 	chosen                             string
+	failed, showDetails, showLinks     bool
 }
 
 func newDesktopUI(ctx context.Context, b desktopBackend) *desktopUI {
@@ -144,9 +145,12 @@ func (s *desktopUI) showError(err error) {
 		s.modal.problem = err.Error()
 	} else {
 		s.toast(err.Error())
+		s.failed, s.until = true, time.Now().Add(8*time.Second)
 	}
 }
-func (s *desktopUI) toast(msg string) { s.notice = msg; s.until = time.Now().Add(4 * time.Second) }
+func (s *desktopUI) toast(msg string) {
+	s.notice, s.failed, s.until = msg, false, time.Now().Add(4*time.Second)
+}
 
 type inputField struct {
 	Label, Value, Placeholder string
@@ -208,14 +212,18 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 			})
 		}
 		if m.secret != "" {
-			ui.Text(c, m.secret).Width(450).MaxLines(5).Selectable().Padding(10).Background(c.Theme().Surface).Radius(6).FontSize(12)
+			ui.Text(c, m.secret).Width(450).MaxLines(5).Selectable().Padding(10).Background(c.Theme().Background).Radius(6).FontSize(12)
 		}
 		if m.problem != "" {
 			ui.Text(c, m.problem).Width(450).TextColor(c.Theme().Danger).Selectable()
 		}
 		row(c, func() {
 			spacer(c)
-			s.btn(c, "cancel", "取消", "", s.dismiss)
+			label := "取消"
+			if m.secret != "" {
+				label = "关闭"
+			}
+			s.btn(c, "cancel", label, "", s.dismiss)
 			if m.secret != "" {
 				s.btn(c, "copy-secret", "复制", "primary", func() {
 					c.WriteClipboardThen(m.secret, func(err error) {
@@ -255,59 +263,60 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 	}
 }
 
-func navIcon(path string) *ui.SVG {
-	return ui.MustParseSVG([]byte(`<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="` + path + `"/></svg>`))
-}
-
 var nativePages = []struct {
-	id, label string
-	icon      *ui.SVG
+	section, id, label string
+	icon               *ui.SVG
 }{
-	{"overview", "网络概览", navIcon("M6 3h12a2 2 0 0 1 2 2v9H4V5a2 2 0 0 1 2-2ZM12 14v4m-5 2h10")},
-	{"mesh", "多设备组网", navIcon("M12 2a3 3 0 1 1 0 6 3 3 0 1 1 0-6ZM5 16a3 3 0 1 1 0 6 3 3 0 1 1 0-6ZM19 16a3 3 0 1 1 0 6 3 3 0 1 1 0-6ZM10 8l-4 8m8-8 4 8M8 19h8")},
-	{"network", "共享网段", navIcon("M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4")},
-	{"ai", "AI 调度", navIcon("M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 9l3 3-3 3m6 0h4")},
-	{"hub", "Hub 管理", navIcon("M5 3h14a2 2 0 0 1 2 2v5H3V5a2 2 0 0 1 2-2ZM3 14h18v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM7 6.5h.1M7 17.5h.1M11 6.5h6M11 17.5h6")},
-	{"settings", "设置", navIcon("M3 7h8M16 7h5M3 17h4M12 17h9M16 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M12 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0")},
+	{"组网", "overview", "概览", iconPC},
+	{"", "mesh", "多设备组网", iconMesh},
+	{"", "network", "共享网段", iconNetwork},
+	{"工具", "ai", "AI 调度", iconTerminal},
+	{"", "hub", "Hub 管理", iconHub},
+	{"", "settings", "设置", iconSettings},
 }
-var nativeTheme = desktopTheme(false)
+var nativeTheme = desktopTheme()
 
 func (s *desktopUI) view(c *ui.Context) {
 	c.SetTheme(nativeTheme)
 	t := c.Theme()
 	w, _ := c.Size()
 	s.compact = w < 1020
-	pad, width := float32(26), float32(196)
+	pad, width := float32(28), float32(204)
 	if s.compact {
-		pad, width = 16, 164
+		pad, width = 20, 180
 	}
 	heading := ""
 	m := s.state.Mesh
 	running := m != nil && m.Running
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
-		ui.Column(c).Width(width).FillHeight().Padding(22, 12).Gap(6).Background(ui.Hex("#eaf0ed")).Border(1, t.Border).BorderWidth(0, 1, 0, 0).Children(func() {
-			ui.Row(c).Padding(4, 9, 19, 9).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(32, 32).Radius(9).Background(t.Accent).Center().Children(func() { ui.Text(c, "X").FontSize(20).Bold().TextColor(t.AccentText) })
-				ui.Text(c, "X-Net").Bold().FontSize(21)
+		ui.Column(c).Width(width).FillHeight().Shrink(0).Padding(20, 12, 14, 12).Gap(3).Background(t.Surface).Border(1, t.Border).BorderWidth(0, 1, 0, 0).Children(func() {
+			ui.Row(c).Padding(0, 8, 10, 8).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Image(c, appLogo).Size(32, 32)
+				ui.Text(c, "X-Net").Bold().FontSize(19)
 			})
 			for _, p := range nativePages {
-				b := ui.ButtonBase(c.Key("nav-"+p.id)).FillWidth().Height(41).Radius(9).Padding(0, 12).Gap(11).AlignItems(ui.Center).Justify(ui.Start).Label(p.label)
+				if p.section != "" {
+					ui.Text(c, p.section).FontSize(12).TextColor(t.TextMuted).Padding(10, 10, 4, 10)
+				}
+				if p.id == "settings" {
+					spacer(c)
+				}
+				b := ui.ButtonBase(c.Key("nav-"+p.id)).FillWidth().Height(38).Shrink(0).Radius(8).Padding(0, 10).Gap(10).AlignItems(ui.Center).Justify(ui.Start).Label(p.label)
 				if b.Clicked() {
 					s.goPage(p.id)
 				}
-				color := t.TextMuted
+				color := t.Text
 				if p.id == s.page {
 					color = t.Accent
-					b.Background(t.Surface).Border(1, t.Border)
+					b.Background(t.Accent.Alpha(0.09))
 				} else if b.Hovered() {
 					b.Background(t.SurfaceHover)
 				}
 				b.Children(func() {
 					ui.Icon(c, p.icon).Size(18, 18).TextColor(color)
-					ui.Text(c, p.label).TextColor(color).FontWeight(600)
+					ui.Text(c, p.label).TextColor(color).FontWeight(550)
 				})
 			}
-			spacer(c)
 			name, status, online := s.state.Name, dualSummary(s.state), s.state.VirtualReady
 			if online {
 				status = s.state.Address
@@ -318,16 +327,22 @@ func (s *desktopUI) view(c *ui.Context) {
 			if running {
 				name, status, online = m.Name, m.Address, m.VirtualReady
 			}
-			ui.Column(c).Gap(5).Padding(11).Radius(10).Background(t.Surface).Children(func() {
-				ui.Text(c, name).SingleLine().Bold()
+			ui.Column(c).FillWidth().Shrink(0).Gap(3).Margin(8, 0, 0, 0).Padding(12, 10, 0, 10).Border(1, t.Border).BorderWidth(1, 0, 0, 0).Children(func() {
+				ui.Text(c, name).SingleLine().FontSize(13).FontWeight(600)
 				badge(c, status, online)
 			})
-			muted(c, "X-Net   "+appVersion)
 		})
 		for _, p := range nativePages {
 			if p.id == s.page {
 				heading = p.label
 			}
+		}
+		summary := ""
+		switch {
+		case s.page == "overview" && s.choosing():
+			heading, summary = "开始组网", "先选一种连接方式"
+		case m != nil && m.Address != "" && (s.page == "mesh" || running && (s.page == "overview" || s.page == "network")):
+			summary = meshSummary(m)
 		}
 		act, page := s.dualActions, s.dualPage
 		switch s.page {
@@ -341,9 +356,13 @@ func (s *desktopUI) view(c *ui.Context) {
 			}
 		}
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
-			ui.Row(c).FillWidth().Height(78).AlignItems(ui.Center).Gap(8).Padding(0, pad).Children(func() {
-				ui.Text(c, heading).FontSize(22).Bold()
-				spacer(c)
+			ui.Row(c).FillWidth().Shrink(0).MinHeight(82).AlignItems(ui.Center).Gap(8).Padding(0, pad).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+					ui.Text(c, heading).FontSize(22).Bold()
+					if summary != "" {
+						muted(c, summary)
+					}
+				})
 				if s.busy {
 					muted(c, "处理中…")
 				}
@@ -353,7 +372,11 @@ func (s *desktopUI) view(c *ui.Context) {
 		})
 	})
 	if left := time.Until(s.until); left > 0 && s.notice != "" && s.modal == nil {
-		ui.Column(c).Absolute().Bottom(22).Right(26).MaxWidth(w-260).Background(t.Text).Padding(12, 16).Radius(9).Children(func() {
+		color := t.Text
+		if s.failed {
+			color = t.Danger
+		}
+		ui.Column(c).Absolute().Bottom(22).Right(26).MaxWidth(w-260).Background(color).Padding(12, 16).Radius(9).Children(func() {
 			ui.Text(c, s.notice).TextColor(t.Surface).Selectable()
 		})
 		c.After(left)

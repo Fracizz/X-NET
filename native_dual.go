@@ -61,25 +61,23 @@ func dualTransport(path string) string {
 	}
 }
 
+// choosing reports whether the overview should offer the ways to connect.
+func (s *desktopUI) choosing() bool {
+	m := s.state.Mesh
+	return dualIdle(s.state) && !s.service.Installed && (m == nil || !m.Running)
+}
+
+func dualIdle(st State) bool { return st.Phase == "idle" || st.Phase == "" }
+
 func (s *desktopUI) dualActions(c *ui.Context) {
-	st := s.state
-	if st.Phase == "idle" && s.service.Installed {
+	if dualIdle(s.state) && s.service.Installed {
 		s.btn(c, "open-service", "服务设置", "", func() { s.goPage("settings") })
-		return
 	}
-	if st.Phase == "idle" || st.Phase == "" {
-		s.btn(c, "join", "加入网络", "primary", s.dualJoin)
-		return
-	}
-	if dualReady(st) {
-		s.btn(c, "test-peer", "Ping 对端", "", func() {
-			s.apply("已收到 "+st.PeerAddress+" 的 ICMP 回应", "ping", st.PeerAddress)
-		})
-	}
-	s.btn(c, "disconnect", "断开网络", "", func() {
-		s.ask("断开网络？", "将中断连接、移除临时路由并清除已保存的入网码和本次网段授权。", "断开网络", true, nil, func([]string) {
-			s.apply("已断开网络", "disconnect")
-		})
+}
+
+func (s *desktopUI) dualLeave() {
+	s.ask("断开网络？", "将中断连接、移除临时路由并清除已保存的入网码和本次网段授权。", "断开网络", true, nil, func([]string) {
+		s.apply("已断开网络", "disconnect")
 	})
 }
 
@@ -166,39 +164,100 @@ func (s *desktopUI) dualPage(c *ui.Context) {
 		muted(c, "开机服务独立运行。请用安装服务的管理员账户查看详情。更换网络或修改共享范围前，请先卸载服务。")
 		return
 	}
-	note(c, st.Problem)
-	if st.Phase == "denied" {
-		s.btn(c, "replace-invite", "更换邀请码", "primary", s.dualJoin)
-	}
 	full := s.page == "network"
-	if !full {
-		s.dualTopology(c)
-		row(c, func() {
-			title(c, "网段管理")
-			spacer(c)
-			s.btn(c, "manage-network", "管理网段", "quiet", func() { s.goPage("network") })
-		})
+	if s.choosing() && !full {
+		note(c, st.Problem)
+		s.choices(c)
+		return
 	}
-	if full || s.compact {
-		s.dualSubnetCard(c, true, full)
+	if full {
+		note(c, st.Problem)
+		if dualIdle(st) {
+			card(c, func() {
+				row(c, func() {
+					group(c, func() {
+						title(c, "加入网络后才能共享和接入网段")
+						muted(c, "只访问对方电脑本身时，无需共享网段。")
+					})
+					s.btn(c, "to-overview", "去连接", "primary", func() { s.goPage("overview") })
+				})
+			})
+		}
+	} else {
+		s.dualConnection(c)
+		note(c, st.Problem)
+	}
+	if s.compact && full {
 		s.dualSubnetCard(c, false, full)
+		s.dualSubnetCard(c, true, full)
 	} else {
 		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
-			for _, local := range []bool{true, false} {
-				ui.Column(c).Basis(0).Grow(1).MinWidth(0).Children(func() { s.dualSubnetCard(c, local, false) })
+			for _, local := range []bool{false, true} {
+				ui.Column(c).Basis(0).Grow(1).MinWidth(0).Children(func() { s.dualSubnetCard(c, local, full) })
 			}
 		})
 	}
-	switch {
-	case full:
+	if full {
 		muted(c, "候选来自网卡和路由表。只有默认网关时可手动添加目标。要在重启后恢复授权，请在设置中开启「记住网段授权」。")
-	case st.Phase == "idle":
-		muted(c, "两台设备各用一枚邀请码加入同一网络。通过虚拟 IP 互访无需共享子网。")
-	case st.Phase == "waiting":
-		muted(c, "请在另一台电脑使用配套邀请码加入。等待期间可选择本机共享范围。")
-	default:
-		muted(c, "点击虚拟 IP 即可复制。需要访问对方局域网时，由对方共享网段，再在这里接入。")
+		return
 	}
+	row(c, func() {
+		disclosure(c, "dual-details", "连接详情", "Hub 地址、虚拟网段", &s.showDetails)
+		s.btn(c, "manage-network", "管理网段", "quiet", func() { s.goPage("network") })
+	})
+	if s.showDetails {
+		card(c, func() {
+			dualStats(c, [4]string{"Hub 地址", "虚拟网段", "连接方式", "加密"}, [4]string{cmp.Or(st.Hub, "未配置"), cmp.Or(st.Overlay, "待分配"), dualTransport(st.Path), "WireGuard"})
+		})
+	}
+}
+
+// choices explains the two exclusive modes before anything is configured.
+func (s *desktopUI) choices(c *ui.Context) {
+	choice := func(icon *ui.SVG, name, when string, steps []string, act func()) {
+		ui.Column(c).Basis(0).Grow(1).MinWidth(0).Children(func() {
+			card(c, func() {
+				tile(c, icon, 44, c.Theme().Accent)
+				ui.Text(c, name).FontSize(18).FontWeight(650)
+				muted(c, when)
+				line(c)
+				for i, step := range steps {
+					row(c, func() {
+						ui.Box(c).Size(22, 22).Radius(11).Shrink(0).Background(c.Theme().Background).Center().Children(func() {
+							ui.Textf(c, "%d", i+1).FontSize(12).FontWeight(600).TextColor(c.Theme().TextMuted)
+						})
+						ui.Text(c, step).Grow(1).MinWidth(0)
+					})
+				}
+				ui.Row(c).Padding(4, 0, 0, 0).Gap(8).Children(act)
+			})
+		})
+	}
+	ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
+		choice(iconPC, "连接两台电脑", "已有自建 Hub，两端各用一枚邀请码。",
+			[]string{"向 Hub 管理员要一枚邀请码", "在这里输入邀请码", "另一台也加入后自动连通"}, func() {
+				s.btn(c, "join", "输入邀请码", "primary", s.dualJoin)
+			})
+		m := s.state.Mesh
+		if m == nil || m.Address == "" {
+			choice(iconMesh, "连接多台设备", "三台及以上，或者没有 Hub。",
+				[]string{"为这台电脑创建身份", "与对方互换设备卡", "核对指纹后启动网络"}, func() {
+					s.btn(c, "mesh-init", "创建本机身份", "primary", s.meshInit)
+				})
+			return
+		}
+		choice(iconMesh, "连接多台设备", fmt.Sprintf("本机身份 %s，已添加 %d 台设备。", m.Address, len(m.Peers)),
+			[]string{"与对方互换设备卡", "核对指纹后添加设备", "启动网络，通过虚拟 IP 互访"}, func() {
+				s.btn(c, "mesh-start", "启动网络", "primary", func() { s.meshApply("已启动多设备网络", "up") })
+				s.btn(c, "mesh-open", "管理设备", "", func() { s.goPage("mesh") })
+			})
+	})
+	row(c, func() {
+		muted(c, "两种方式同时只能启用一种，以后可以切换。")
+		spacer(c)
+		muted(c, "你是 Hub 管理员？")
+		s.btn(c, "to-hub", "去分发邀请码", "quiet", func() { s.goPage("hub") })
+	})
 }
 
 func dualStats(c *ui.Context, labels, values [4]string) {
@@ -216,70 +275,94 @@ func dualStats(c *ui.Context, labels, values [4]string) {
 	})
 }
 
-func (s *desktopUI) dualTopology(c *ui.Context) {
+// dualHeadline says what is happening and what to do next.
+func dualHeadline(st State) (heading, detail string) {
+	switch {
+	case dualReady(st):
+		return "已连接到" + cmp.Or(st.PeerName, "对端"), fmt.Sprintf("%s，延迟 %d ms，WireGuard 加密", dualTransport(st.Path), st.RTT)
+	case st.Phase == "connecting":
+		return "正在连接 Hub", "通常几秒内完成。"
+	case st.Phase == "waiting":
+		return "等待另一台电脑加入", "请在另一台电脑使用配套邀请码加入。等待期间可选择本机共享范围。"
+	case st.Phase == "verifying":
+		return "正在建立加密隧道", "已找到对端，正在验证连接。"
+	case st.Phase == "retry":
+		return "连接中断，正在重连", "恢复后会自动连上，无需操作。"
+	case st.Phase == "denied":
+		return "邀请码已失效", "请向 Hub 管理员索取新的邀请码。"
+	default:
+		return dualSummary(st), "隧道已建立，暂时不能通过虚拟 IP 互访。"
+	}
+}
+
+func (s *desktopUI) dualConnection(c *ui.Context) {
 	st := s.state
-	online := st.Phase == "online"
+	t := c.Theme()
+	ready := dualReady(st)
 	card(c, func() {
 		row(c, func() {
-			badge(c, dualSummary(st), dualReady(st))
-			spacer(c)
-			if online {
-				muted(c, "WireGuard · "+dualTransport(st.Path))
-			} else {
-				muted(c, "双向组网")
+			icon, color := iconWait, t.Accent
+			switch {
+			case ready:
+				icon, color = iconCheck, t.Success
+			case st.Phase == "denied" || st.Phase == "retry" || st.Phase == "online":
+				icon, color = iconWarn, t.Danger
 			}
-		})
-		// Keep both node names and IPs aligned, even for long device names.
-		ui.Row(c).FillWidth().Padding(8, 0).AlignItems(ui.Center).Children(func() {
-			s.dualNode(c, "local", st.Name, st.Address, "本机", st.VirtualReady || st.Phase == "idle")
-			ui.Column(c).Basis(0).Grow(1).AlignItems(ui.Center).Gap(8).Children(func() {
-				color := c.Theme().Border
-				if online {
-					color = c.Theme().Accent
-				}
-				ui.Box(c).FillWidth().Height(22).Draw(func(p *ui.Painter, r ui.Rect) {
-					mid, y := r.X+r.W/2, r.Y+11
-					p.Line(r.X, y, mid-16, y, 1.5, color)
-					p.Line(mid+16, y, r.X+r.W, y, 1.5, color)
-					p.FillPath((&ui.Path{}).Circle(r.X, y, 3), color)
-					p.FillPath((&ui.Path{}).Circle(r.X+r.W, y, 3), color)
-					p.StrokePath((&ui.Path{}).MoveTo(mid, y-10).LineTo(mid+8, y-6).QuadTo(mid+8, y+6, mid, y+10).QuadTo(mid-8, y+6, mid-8, y-6).Close(), 1.7, color)
-					if online {
-						p.StrokePath((&ui.Path{}).MoveTo(mid-4, y).LineTo(mid-1, y+3).LineTo(mid+4, y-3), 1.7, color)
-					}
-				})
-				if online {
-					muted(c, fmt.Sprintf("隧道 %d ms", st.RTT))
-				} else if st.Phase == "idle" {
-					muted(c, "等待加入")
-				} else {
-					muted(c, "等待连接")
-				}
+			heading, detail := dualHeadline(st)
+			tile(c, icon, 44, color)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Padding(0, 0, 0, 6).Children(func() {
+				ui.Text(c, heading).FontSize(19).FontWeight(650).MaxLines(1).Tooltip(heading)
+				muted(c, detail)
 			})
-			s.dualNode(c, "peer", cmp.Or(st.PeerName, "远端设备"), st.PeerAddress, "尚未连接", st.PeerReady)
+			if ready {
+				s.btn(c, "test-peer", "测试连接", "", func() {
+					s.apply(st.PeerAddress+" 可以连通", "ping", st.PeerAddress)
+				})
+			}
+			if st.Phase == "denied" {
+				s.btn(c, "replace-invite", "更换邀请码", "primary", s.dualJoin)
+			}
+			s.btn(c, "disconnect", "断开", "", s.dualLeave)
 		})
-		line(c)
-		dualStats(c, [4]string{"Hub 地址", "虚拟网段", "本机共享", "远端接入"}, [4]string{cmp.Or(st.Hub, "未配置"), cmp.Or(st.Overlay, "待分配"), fmt.Sprintf("%d 个网段", len(st.Shared)), fmt.Sprintf("%d 个网段", len(st.Active))})
+		ui.Row(c).FillWidth().Padding(14, 16).Gap(16).Radius(10).Background(t.Background).AlignItems(ui.Center).Children(func() {
+			s.dualNode(c, "local", st.Name, "本机", st.Address, st.VirtualReady)
+			ui.Box(c).Grow(1).MinWidth(40).Height(14).Draw(func(p *ui.Painter, r ui.Rect) {
+				color := t.Border.Mix(t.TextMuted, 0.35)
+				y := r.Y + 7
+				if ready {
+					color = t.Accent
+					p.Line(r.X+4, y, r.X+r.W-4, y, 2, color)
+				} else {
+					for x := r.X + 12; x < r.X+r.W-12; x += 9 {
+						p.Line(x, y, x+4, y, 2, color)
+					}
+				}
+				p.FillPath((&ui.Path{}).Circle(r.X+4, y, 4), color)
+				p.FillPath((&ui.Path{}).Circle(r.X+r.W-4, y, 4), color)
+			})
+			s.dualNode(c, "peer", cmp.Or(st.PeerName, "另一台电脑"), "对端", st.PeerAddress, st.PeerReady)
+		})
 	})
 }
 
-func (s *desktopUI) dualNode(c *ui.Context, key, name, address, placeholder string, live bool) {
-	ui.Column(c).Basis(0).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
+func (s *desktopUI) dualNode(c *ui.Context, key, name, role, address string, live bool) {
+	ui.Row(c).Gap(12).MinWidth(0).Shrink(1).AlignItems(ui.Center).Children(func() {
 		color := c.Theme().TextMuted
 		if live {
 			color = c.Theme().Accent
 		}
-		ui.Box(c).Size(40, 40).Radius(11).Background(color.Alpha(0.09)).Draw(func(p *ui.Painter, r ui.Rect) {
-			p.Stroke(ui.Rect{X: r.X + 9, Y: r.Y + 10, W: 22, H: 16}, color, 3, 1.8)
-			p.Line(r.X+20, r.Y+26, r.X+20, r.Y+30, 1.8, color)
-			p.Line(r.X+14, r.Y+30, r.X+26, r.Y+30, 1.8, color)
+		tile(c, iconPC, 38, color)
+		ui.Column(c).Gap(3).MinWidth(0).Shrink(1).Children(func() {
+			ui.Row(c).Gap(8).MinWidth(0).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, name).FontWeight(600).MaxLines(1).MinWidth(0).Shrink(1).Tooltip(name)
+				ui.Text(c, role).FontSize(13).TextColor(c.Theme().TextMuted).Shrink(0)
+			})
+			if address != "" {
+				s.address(c, key+"-ip", address)
+			} else {
+				muted(c, "等待分配地址")
+			}
 		})
-		ui.Text(c, name).FillWidth().TextAlign(ui.Center).FontSize(15).FontWeight(600).MaxLines(1).Tooltip(name)
-		if address != "" {
-			s.copy(c, key+"-ip", address, address)
-		} else {
-			muted(c, placeholder)
-		}
 	})
 }
 
@@ -357,26 +440,23 @@ func dualSubnets(st State, local bool) []dualSubnet {
 func (s *desktopUI) dualSubnetCard(c *ui.Context, local, full bool) {
 	st := s.state
 	rows := dualSubnets(st, local)
-	name, extra, empty, key := "远端网段", fmt.Sprintf("%d 已接入", len(st.Active)), "对端尚未共享网段", "remote-"
+	name, hint, empty, key := "我能访问的网段", "对方共享的局域网，打开后即可访问。", "对方还没有共享网段", "remote-"
 	if local {
-		name, extra, empty, key = "本机可共享网段", fmt.Sprintf("%d 已共享", len(st.Shared)), "未检测到可共享的私网", "local-"
+		name, hint, empty, key = "我共享给对方的网段", "只有打开的网段对方才能访问。", "未检测到可共享的私网", "local-"
 	}
-	idle := st.Phase == "idle" || st.Phase == ""
+	idle := dualIdle(st)
 	card(c, func() {
 		row(c, func() {
-			title(c, name)
-			spacer(c)
-			if full && local {
-				if idle {
-					ui.Button(c.Key("add-subnet"), "添加网段").Disabled(true)
-				} else {
-					s.btn(c, "add-subnet", "添加网段", "", func() { s.dualShare("") })
-				}
-			} else {
-				muted(c, extra)
+			group(c, func() {
+				title(c, name)
+				muted(c, hint)
+			})
+			if full && local && !idle {
+				s.btn(c, "add-subnet", "添加网段", "", func() { s.dualShare("") })
 			}
 		})
 		if len(rows) == 0 {
+			line(c)
 			muted(c, empty)
 		}
 		for i, sub := range rows {
@@ -389,49 +469,44 @@ func (s *desktopUI) dualSubnetCard(c *ui.Context, local, full bool) {
 			line(c)
 			ui.Row(c.Key(id)).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				group(c, func() {
-					body(c, prefix)
+					ui.Text(c, prefix).FontWeight(550)
 					if sub.access != sub.remote {
 						muted(c, "映射到 "+sub.access.String())
 					}
-					if sub.active {
-						ui.Text(c, sub.detail).FontSize(13).TextColor(c.Theme().Accent)
-						if full && local {
-							muted(c, sub.via)
+					detail := sub.detail
+					if local {
+						detail = "未共享 · " + sub.via
+						if sub.active {
+							detail = "共享中 · " + sub.via
 						}
+					}
+					if sub.active {
+						ui.Text(c, detail).FontSize(13).TextColor(c.Theme().Success)
 					} else {
-						muted(c, sub.detail)
+						muted(c, detail)
 					}
 				})
 				if full && sub.active {
 					s.btn(c, id+"-test", "验证服务", "quiet", func() { s.dualProbe(sub.access, local) })
 				}
-				action := "接入"
+				label, undo, cmd, reason := "接入", "取消接入", "drop", "这将移除对应的临时路由和接入授权。"
 				if local {
-					action = "共享"
+					label, undo, cmd, reason = "共享", "停止共享", "unshare", "对端将无法再经本机访问该网段。"
 				}
-				if sub.enabled {
-					cmd, reason := "drop", "这将移除对应的临时路由和接入授权。"
-					action = "取消接入"
-					if local {
-						cmd, reason = "unshare", "对端将无法再经本机访问该网段。"
-						action = "停止共享"
-					}
-					s.btn(c, id+"-revoke", action, "", func() {
-						s.ask(action, prefix+"。"+reason+"连接会短暂中断。", action, true, nil, func([]string) {
+				// A saved grant can always be withdrawn, even while offline.
+				blocked := !sub.enabled && (idle || !local && (!st.VirtualReady || st.Phase != "online"))
+				s.grant(c, id+"-grant", label+" "+prefix, sub.enabled, blocked, func() {
+					switch {
+					case sub.enabled:
+						s.ask(undo+"？", prefix+"。"+reason+"连接会短暂中断。", undo, true, nil, func([]string) {
 							s.apply("已更新网段授权", cmd, prefix)
 						})
-					})
-				} else if idle || (!local && (!st.VirtualReady || st.Phase != "online")) {
-					ui.Button(c.Key(id+"-allow"), action).Disabled(true)
-				} else {
-					s.btn(c, id+"-allow", action, "", func() {
-						if local {
-							s.dualShare(prefix)
-						} else {
-							s.dualAccept(prefix)
-						}
-					})
-				}
+					case local:
+						s.dualShare(prefix)
+					default:
+						s.dualAccept(prefix)
+					}
+				})
 			})
 		}
 	})

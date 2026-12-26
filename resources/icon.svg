@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- app.ico 的矢量源稿：两条线路在中间交汇成 X -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#3f78f5"/><stop offset="1" stop-color="#1a43b8"/></linearGradient>
+    <mask id="gap"><rect width="1024" height="1024" fill="#fff"/><path d="M282 276C489 276 535 748 742 748" fill="none" stroke="#000" stroke-width="214" stroke-linecap="round"/></mask>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
+  <g fill="none" stroke-width="130" stroke-linecap="round">
+    <path d="M282 748C489 748 535 276 742 276" stroke="#a9c4ff" mask="url(#gap)"/>
+    <path d="M282 276C489 276 535 748 742 748" stroke="#fff"/>
+  </g>
+</svg>

@@ -90,7 +90,7 @@ func TestLiveNative(t *testing.T) {
 	switch mode {
 	case "mesh":
 		click("多设备组网")
-		if !v.HasText("2 / 2 在线") {
+		if !v.HasText("2 台在线，共 2 台") {
 			t.Fatal("missing live peers")
 		}
 		nativeShot(t, v, "live-mesh")
@@ -98,7 +98,7 @@ func TestLiveNative(t *testing.T) {
 		if s.modal == nil || !strings.HasPrefix(s.modal.secret, "xnp1.") {
 			t.Fatal("missing device card")
 		}
-		click("取消")
+		click("关闭")
 		click("添加设备")
 		data, _ := io.ReadAll(os.Stdin)
 		v.Type(strings.TrimSpace(string(data)))
@@ -108,7 +108,7 @@ func TestLiveNative(t *testing.T) {
 		}
 		click("取消")
 	case "live":
-		click("Ping 对端")
+		click("测试连接")
 		nativeShot(t, v, "live-overview")
 		click("AI 调度")
 		click("读取已配对设备")
@@ -128,7 +128,7 @@ func TestLiveNative(t *testing.T) {
 		if s.modal == nil || !strings.HasPrefix(s.modal.secret, "xn1.") {
 			t.Fatal("invite missing")
 		}
-		click("取消")
+		click("关闭")
 		// Click the reset control for the second card at the mirrored position.
 		rect, ok := v.Find("重置邀请码")
 		if !ok {
@@ -142,7 +142,7 @@ func TestLiveNative(t *testing.T) {
 			t.Fatal("expected B confirmation")
 		}
 		click("重置并断开")
-		click("取消")
+		click("关闭")
 		click("退出管理")
 		if s.hub != nil {
 			t.Fatal("session not cleared")
@@ -151,7 +151,7 @@ func TestLiveNative(t *testing.T) {
 		click("共享网段")
 		nativeShot(t, v, "live-"+mode)
 		if mode == "mapped" {
-			click("接入")
+			click("接入 " + s.state.Offered[0].String())
 			if s.modal == nil || s.modal.fields[0].Value != "10.201.252.0/24" {
 				t.Fatal("wrong mapping suggestion")
 			}

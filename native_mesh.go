@@ -9,40 +9,64 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func (s *desktopUI) meshInit() {
+	s.ask("创建本机身份", "每台设备使用不同的虚拟 IP，范围为 10.89.0.1 至 10.89.0.254。私钥仅在本机保存。", "创建身份", false, []inputField{
+		{Label: "设备名称", Value: s.state.Name, Placeholder: "本机名称"},
+		{Label: "固定虚拟 IP", Placeholder: "例如 10.89.0.1"},
+		{Label: "本机直连端口 · UDP", Value: "16007"},
+	}, func(v []string) {
+		s.run(func() error { _, err := s.backend.Mesh([]string{"init", v[0], v[1], v[2]}); return err }, func() {
+			s.goPage("mesh")
+			s.toast("已创建身份，请与对方互换设备卡")
+		})
+	})
+}
+
+func (s *desktopUI) meshCard() {
+	m := s.state.Mesh
+	var card string
+	s.run(func() error {
+		result, err := s.backend.Mesh([]string{"card"})
+		card = result.Card
+		return err
+	}, func() {
+		s.reveal("我的设备卡", m.Name+" · "+m.Address+"\n公钥指纹 "+m.Fingerprint+"\n设备卡包含公钥和直连地址。请与对方互换设备卡并核对指纹。", card)
+	})
+}
+
 func (s *desktopUI) meshActions(c *ui.Context) {
 	m := s.state.Mesh
 	if m == nil || m.Address == "" {
-		s.btn(c, "mesh-init", "创建身份", "primary", func() {
-			s.ask("创建本机身份", "每台设备使用不同的虚拟 IP，范围为 10.89.0.1 至 10.89.0.254。私钥仅在本机保存。", "创建身份", false, []inputField{
-				{Label: "设备名称", Value: s.state.Name, Placeholder: "本机名称"},
-				{Label: "固定虚拟 IP", Placeholder: "例如 10.89.0.1"},
-				{Label: "本机直连端口 · UDP", Value: "16007"},
-			}, func(v []string) {
-				s.meshApply("已创建身份，请与对方互换设备卡", "init", v[0], v[1], v[2])
-			})
-		})
+		s.btn(c, "mesh-init", "创建本机身份", "primary", s.meshInit)
 		return
 	}
-
-	s.btn(c, "mesh-card", "我的设备卡", "", func() {
-		var card string
-		s.run(func() error {
-			result, err := s.backend.Mesh([]string{"card"})
-			card = result.Card
-			return err
-		}, func() {
-			s.reveal("我的设备卡", m.Name+" · "+m.Address+"\n公钥指纹 "+m.Fingerprint+"\n设备卡包含公钥和直连地址。请与对方互换设备卡并核对指纹。", card)
-		})
-	})
-	if m.Running {
-		s.btn(c, "mesh-stop", "停止网络", "danger", func() {
+	s.btn(c, "mesh-card", "我的设备卡", "", s.meshCard)
+	if !m.Running {
+		s.btn(c, "mesh-add", "添加设备", "", s.addMeshPeer)
+		s.btn(c, "mesh-start", "启动网络", "primary", func() { s.meshApply("已启动多设备网络", "up") })
+		return
+	}
+	s.btn(c, "mesh-add", "添加设备", "primary", s.addMeshPeer)
+	s.more(c, "mesh-more", "更多网络操作", func(menu *ui.Menu) {
+		if menu.Item("停止网络").Danger().Chosen() {
 			s.ask("停止多设备网络？", "全部多设备连接将断开，并取消随客户端启动。本机保留设备和网段授权。", "停止网络", true, nil, func([]string) {
 				s.meshApply("已停止多设备网络", "down")
 			})
-		})
-	} else {
-		s.btn(c, "mesh-start", "启动网络", "primary", func() { s.meshApply("已启动多设备网络", "up") })
+		}
+	})
+}
+
+func meshSummary(m *MeshView) string {
+	if !m.Running {
+		return fmt.Sprintf("网络已停止，共 %d 台设备", len(m.Peers))
 	}
+	online := 0
+	for _, p := range m.Peers {
+		if p.Online {
+			online++
+		}
+	}
+	return fmt.Sprintf("%d 台在线，共 %d 台", online, len(m.Peers))
 }
 
 // Preview and confirmation operate on exactly the same card. The preview
@@ -117,73 +141,34 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 	if s.service.Installed {
 		note(c, "双端开机服务已安装。请先在设置中卸载服务，再启动多设备网络。")
 	} else if s.state.Phase != "idle" && s.state.Phase != "" {
-		note(c, "请先在网络概览断开双端网络，再启动多设备网络。")
+		note(c, "请先在「概览」断开双端网络，再启动多设备网络。")
 	}
-	s.meshIdentity(c, m)
-	count := 0
-	for _, p := range m.Peers {
-		if p.Online {
-			count++
-		}
+	if m.Running && !m.VirtualReady {
+		note(c, "虚拟网卡未就绪，暂时不能通过虚拟 IP 互访。请确认以管理员身份运行，再停止并重新启动网络。")
 	}
-	card(c, func() {
-		row(c, func() {
-			title(c, "可信设备")
-			muted(c, fmt.Sprintf("%d / %d 在线", count, len(m.Peers)))
-			spacer(c)
-			s.btn(c, "mesh-add", "添加设备", "", s.addMeshPeer)
-		})
+	t := c.Theme()
+	ui.Column(c).FillWidth().Shrink(0).Background(t.Surface).Radius(12).Border(1, t.Border).Children(func() {
 		if len(m.Peers) == 0 {
-			muted(c, "双方都添加对方的设备卡后才能连接。")
+			ui.Column(c).FillWidth().Padding(34, 18).Gap(10).AlignItems(ui.Center).Children(func() {
+				tile(c, iconMesh, 44, t.Accent)
+				title(c, "还没有添加设备")
+				muted(c, "把「我的设备卡」发给对方，再添加对方的设备卡。双方都添加后才能连接。")
+			})
 		}
-		for _, p := range m.Peers {
-			line(c)
+		for i, p := range m.Peers {
+			if i > 0 {
+				line(c)
+			}
 			s.meshPeer(c, p)
 		}
 	})
-	if s.page == "overview" {
-		s.btn(c, "mesh-transport", "管理直连地址和中继", "quiet", func() { s.goPage("mesh") })
-	} else if s.compact {
-		s.meshEndpoints(c, m)
-		s.meshRelays(c, m)
-	} else {
-		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Width(0).Grow(1).Children(func() { s.meshEndpoints(c, m) })
-			ui.Column(c).Width(0).Grow(1).Children(func() { s.meshRelays(c, m) })
-		})
-	}
-	muted(c, "设备和授权保存在本机。运行中修改会短暂重连。")
-}
-
-func (s *desktopUI) meshIdentity(c *ui.Context, m *MeshView) {
-	status := "已停止"
-	if m.VirtualReady {
-		status = "网卡就绪"
-	} else if m.Running {
-		status = "网卡异常"
-	}
-	relays := "无中继"
-	if len(m.Relays) != 0 {
-		n := 0
-		for _, relay := range m.Relays {
-			if relay.Online {
-				n++
-			}
-		}
-		relays = fmt.Sprintf("%d 个中继在线", n)
+	if s.page != "mesh" {
+		s.btn(c, "mesh-transport", "管理直连地址和中继", "quiet", func() { s.goPage("mesh"); s.showLinks = true })
+		return
 	}
 	card(c, func() {
 		row(c, func() {
-			ui.Text(c, m.Name).FontSize(16).Bold().SingleLine().Shrink(1).MinWidth(0)
-			s.copy(c, "mesh-self", m.Address, m.Address)
-			spacer(c)
-			badge(c, status, m.VirtualReady)
-		})
-		row(c, func() {
-			group(c, func() {
-				muted(c, "指纹 "+m.Fingerprint)
-				muted(c, "UDP "+strings.TrimPrefix(m.Listen, ":")+" · "+relays)
-			})
+			disclosure(c, "mesh-links", "高级连接设置", meshLinks(m), &s.showLinks)
 			s.toggle(c, "mesh-auto", "随客户端启动", m.AutoStart, !m.Running, func(on bool) {
 				if on {
 					s.meshApply("已启用随客户端启动", "autostart", "on")
@@ -193,76 +178,112 @@ func (s *desktopUI) meshIdentity(c *ui.Context, m *MeshView) {
 			})
 		})
 	})
+	if s.showLinks {
+		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
+			ui.Column(c).Basis(0).Grow(1).MinWidth(0).Children(func() { s.meshEndpoints(c, m) })
+			ui.Column(c).Basis(0).Grow(1).MinWidth(0).Children(func() { s.meshRelays(c, m) })
+		})
+		row(c, func() {
+			muted(c, "本机 "+m.Address+" · UDP "+strings.TrimPrefix(m.Listen, ":")+" · 指纹 "+m.Fingerprint)
+			s.copy(c, "mesh-fingerprint", "复制指纹", m.Fingerprint)
+		})
+	}
+	muted(c, "设备和授权保存在本机。运行中修改会短暂重连。")
+}
+
+func meshLinks(m *MeshView) string {
+	text := fmt.Sprintf("%d 个直连地址，", len(m.Endpoints))
+	if len(m.Relays) == 0 {
+		return text + "无中继"
+	}
+	online := 0
+	for _, relay := range m.Relays {
+		if relay.Online {
+			online++
+		}
+	}
+	return text + fmt.Sprintf("%d / %d 个中继在线", online, len(m.Relays))
 }
 
 func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 	key := "peer-" + p.Address
-	path := "离线"
-	switch p.Path {
-	case "direct":
-		path = "直连"
-	case "relay":
-		path = "中继"
-	}
-	row(c, func() {
-		group(c, func() {
-			row(c, func() {
-				ui.Text(c, p.Name).Bold().FontSize(15).SingleLine().MinWidth(0).Shrink(1)
-				s.copy(c, key+"-ip", p.Address, p.Address)
-				badge(c, path, p.Online)
-			})
-			muted(c, "指纹 "+p.Fingerprint)
-		})
-		if p.Online {
-			s.btn(c, key+"-ping", "Ping", "", func() {
-				s.apply(p.Address+" 已回应", "ping", p.Address)
-			})
-		} else {
-			ui.Button(c.Key(key+"-ping"), "Ping").Disabled(true)
+	t := c.Theme()
+	color, status := t.TextMuted, "离线"
+	if p.Online {
+		color, status = t.Accent, "在线"
+		switch p.Path {
+		case "direct":
+			status = "在线，直连"
+		case "relay":
+			status = "在线，经中继"
 		}
-		s.btn(c, key+"-share", "共享网段", "", func() { s.shareMeshRoute(p) })
-		s.btn(c, key+"-remove", "移除", "danger", func() {
-			s.confirmMesh("移除设备", "将同时移除对 "+p.Name+"（"+p.Address+"）的信任与网段授权。", true, "remove", p.Address)
-		})
-	})
-	for _, prefix := range p.Shared {
-		cidr := prefix.String()
+	}
+	ui.Column(c.Key(key)).FillWidth().Padding(15, 18).Gap(8).Children(func() {
 		row(c, func() {
-			muted(c, "发给对方")
-			body(c, cidr)
-			spacer(c)
-			s.btn(c, key+"-unshare-"+cidr, "撤销", "danger", func() {
-				s.confirmMesh("撤销共享", p.Name+"（"+p.Address+"）将无法再通过本机访问 "+cidr+"。", true, "unshare", p.Address, cidr)
+			tile(c, iconPC, 38, color)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Padding(0, 0, 0, 4).Children(func() {
+				row(c, func() {
+					ui.Text(c, p.Name).FontSize(15).FontWeight(650).SingleLine().MinWidth(0).Shrink(1).Tooltip(p.Name)
+					badge(c, status, p.Online)
+				})
+				s.address(c, key+"-ip", p.Address)
+			})
+			if p.Online {
+				s.btn(c, key+"-ping", "测试连接", "", func() {
+					s.apply(p.Name+" 可以连通", "ping", p.Address)
+				})
+			}
+			s.btn(c, key+"-share", "共享网段", "", func() { s.shareMeshRoute(p) })
+			s.more(c, key+"-more", p.Name+" 的更多操作", func(menu *ui.Menu) {
+				if menu.Item("查看公钥指纹").Chosen() {
+					s.reveal(p.Name+" 的公钥指纹", "请与对方「我的设备卡」中显示的指纹核对，两者应完全一致。", p.Fingerprint)
+				}
+				menu.Separator()
+				if menu.Item("移除设备").Danger().Chosen() {
+					s.confirmMesh("移除设备", "将同时移除对 "+p.Name+"（"+p.Address+"）的信任与网段授权。", true, "remove", p.Address)
+				}
 			})
 		})
-	}
-	// Saved acceptances remain visible and removable even while offline.
-	inbound := slices.Clone(p.Offered)
-	for _, prefix := range p.Accepted {
-		if !slices.Contains(inbound, prefix) {
-			inbound = append(inbound, prefix)
+		subnet := func(id, label, cidr, status string, on, active bool, change func()) {
+			ui.Row(c.Key(id)).Margin(0, 0, 0, 46).Padding(8, 12).Gap(10).Radius(8).Background(t.Background).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, cidr).FontWeight(550).Shrink(0)
+				color := t.TextMuted
+				if active {
+					color = t.Success
+				}
+				ui.Text(c, status).FontSize(13).TextColor(color).SingleLine().Grow(1).MinWidth(0)
+				s.grant(c, id+"-grant", label+" "+cidr, on, false, change)
+			})
 		}
-	}
-	for _, prefix := range inbound {
-		cidr := prefix.String()
-		accepted := slices.Contains(p.Accepted, prefix)
-		active := slices.Contains(p.Active, prefix)
-		status, label, cmd := "对方共享", "接入", "accept"
-		if accepted {
-			status, label, cmd = "待恢复", "取消接入", "drop"
-			if active {
-				status = "已接入"
+		// Saved acceptances remain visible and removable even while offline.
+		inbound := slices.Clone(p.Offered)
+		for _, prefix := range p.Accepted {
+			if !slices.Contains(inbound, prefix) {
+				inbound = append(inbound, prefix)
 			}
 		}
-		row(c, func() {
-			badge(c, status, active)
-			body(c, cidr)
-			spacer(c)
-			s.btn(c, key+"-route-"+cidr, label, "quiet", func() {
+		for _, prefix := range inbound {
+			cidr := prefix.String()
+			accepted := slices.Contains(p.Accepted, prefix)
+			active := slices.Contains(p.Active, prefix)
+			status, label, cmd := "对方共享，未接入", "接入", "accept"
+			if accepted {
+				status, label, cmd = "对方共享，等待恢复", "取消接入", "drop"
+				if active {
+					status = "对方共享，已接入"
+				}
+			}
+			subnet(key+"-route-"+cidr, "接入", cidr, status, accepted, active, func() {
 				s.confirmMesh(label, p.Name+"（"+p.Address+"） · "+cidr+"\n接入设置会保存在本机。", accepted, cmd, p.Address, cidr)
 			})
-		})
-	}
+		}
+		for _, prefix := range p.Shared {
+			cidr := prefix.String()
+			subnet(key+"-unshare-"+cidr, "共享", cidr, "我共享给对方", true, true, func() {
+				s.confirmMesh("撤销共享", p.Name+"（"+p.Address+"）将无法再通过本机访问 "+cidr+"。", true, "unshare", p.Address, cidr)
+			})
+		}
+	})
 }
 
 func (s *desktopUI) meshEndpoints(c *ui.Context, m *MeshView) {
