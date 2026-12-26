@@ -21,6 +21,7 @@ var meshOverlay = netip.MustParsePrefix("10.89.0.0/24")
 // Keep secrets out of any accidental marshaling of an in-memory configuration.
 // Only the private storage wrapper explicitly serializes them.
 type MeshConfig struct {
+	Admin     bool `json:",omitempty"`
 	Name      string
 	Address   netip.Addr
 	Private   [32]byte `json:"-"`

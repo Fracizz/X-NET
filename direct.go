@@ -25,6 +25,7 @@ type iceOffer struct {
 	Candidates []string
 }
 type directPath struct {
+	blocked  atomic.Pointer[[]Prefix]
 	incoming chan iceOffer
 	conn     atomic.Pointer[ice.Conn]
 }
@@ -78,7 +79,12 @@ func (p *directPath) run(ctx context.Context, c runConfig, hub netip.Addr, l *wi
 	p.connectICE(ctx, c.invite.Address(), c.invite.PeerAddress(), blocked, c.invite.Slot == 0, hub, l)
 }
 func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocked []Prefix, controlling bool, hub netip.Addr, l *wire.Link) {
-	filter := func(ip net.IP) bool { return allowedDirect(ip, blocked) }
+	filter := func(ip net.IP) bool {
+		if current := p.blocked.Load(); current != nil {
+			return allowedDirect(ip, *current)
+		}
+		return allowedDirect(ip, blocked)
+	}
 	log := logging.NewDefaultLoggerFactory()
 	log.DefaultLogLevel = logging.LogLevelDisabled
 	opts := []ice.AgentOption{
@@ -177,6 +183,9 @@ func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocke
 			}
 		case <-resend.C:
 			if conn != nil && connected.Load() {
+				if remote, ok := conn.RemoteAddr().(*net.UDPAddr); ok && !filter(remote.IP) {
+					return
+				}
 				p.conn.Store(conn)
 			} else {
 				l.Write(packet)

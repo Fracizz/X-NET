@@ -25,8 +25,8 @@ func present() (bool, error) {
 	}), nil
 }
 
-// Windows removes a closed Wintun adapter asynchronously. Every change of
-// grants replaces the adapter, so give the previous one time to disappear
+// Windows removes a closed Wintun adapter asynchronously. When reopening
+// the adapter, give the previous one time to disappear
 // before concluding that another X-Net instance owns the name.
 func waitRemoved(timeout time.Duration) error {
 	for deadline := time.Now().Add(timeout); ; time.Sleep(50 * time.Millisecond) {
@@ -41,16 +41,26 @@ func waitRemoved(timeout time.Duration) error {
 }
 
 func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) {
-	table, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
-	if err != nil {
-		return nil, fmt.Errorf("读取 Windows 路由表失败：%w", err)
-	}
-	existing := make([]netip.Prefix, 0, len(table))
-	for _, r := range table {
-		existing = append(existing, r.DestinationPrefix.Prefix())
-		if via := r.NextHop.Addr(); via.Is4() && !via.IsUnspecified() {
-			existing = append(existing, netip.PrefixFrom(via, 32))
+	readTable := func(exclude winipcfg.LUID) ([]netip.Prefix, error) {
+		table, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
+		if err != nil {
+			return nil, fmt.Errorf("读取 Windows 路由表失败：%w", err)
 		}
+		existing := make([]netip.Prefix, 0, len(table))
+		for _, r := range table {
+			if exclude != 0 && r.InterfaceLUID == exclude {
+				continue
+			}
+			existing = append(existing, r.DestinationPrefix.Prefix())
+			if via := r.NextHop.Addr(); via.Is4() && !via.IsUnspecified() {
+				existing = append(existing, netip.PrefixFrom(via, 32))
+			}
+		}
+		return existing, nil
+	}
+	existing, err := readTable(0)
+	if err != nil {
+		return nil, err
 	}
 	if err := validateMode(local, routes, existing, mesh); err != nil {
 		return nil, err
@@ -117,5 +127,23 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 		added = append(added, r)
 	}
 	ready = true
-	return &Adapter{dev: dev, local: local, routes: slices.Clone(routes), release: release}, nil
+	a := &Adapter{dev: dev, local: local, routes: slices.Clone(routes), release: release}
+	if mesh {
+		a.table = func() ([]netip.Prefix, error) { return readTable(id) }
+		a.change = func(p netip.Prefix, add bool) error {
+			if add {
+				if e := id.AddRoute(p, netip.IPv4Unspecified(), 0); e != nil {
+					return e
+				}
+				added = append(added, p)
+			} else {
+				if e := id.DeleteRoute(p, netip.IPv4Unspecified()); e != nil && !errors.Is(e, windows.ERROR_NOT_FOUND) {
+					return e
+				}
+				added = slices.DeleteFunc(added, func(route netip.Prefix) bool { return route == p })
+			}
+			return nil
+		}
+	}
+	return a, nil
 }

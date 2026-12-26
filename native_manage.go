@@ -20,7 +20,7 @@ func (s *desktopUI) manageActions(c *ui.Context) {
 			s.backend.HubLogout()
 			return nil
 		}, func() {
-			s.hub, s.hubProblem = nil, ""
+			s.hub, s.hubProblem, s.deviceHub = nil, "", false
 		})
 	})
 }
@@ -34,12 +34,19 @@ func (s *desktopUI) managePage(c *ui.Context) {
 	if m == nil {
 		card(c, func() {
 			title(c, "管理自建 Hub")
-			body(c, "获取多台设备共用的组网码，查看成员或管理双端邀请码。")
+			body(c, "查看成员、管理邀请，或使用管理码连接其他 Hub。")
 			row(c, func() {
+				if v := s.state.Mesh; v != nil && v.Managed {
+					if v.Admin {
+						s.btn(c, "device-hub", "管理当前网络", "primary", func() { s.runHub("status", "", true) })
+					} else {
+						s.btn(c, "promote", "导入管理码", "", s.upgradeAdmin)
+					}
+				}
 				s.btn(c, "login-hub", "输入管理码", "primary", s.loginHub)
 			})
 		})
-		muted(c, "只需加入网络时，在「概览」粘贴组网码即可。")
+		muted(c, "新设备在「概览」粘贴邀请码或管理码即可加入。")
 		return
 	}
 
@@ -51,15 +58,58 @@ func (s *desktopUI) managePage(c *ui.Context) {
 			row(c, func() {
 				group(c, func() {
 					title(c, "多设备网络")
-					muted(c, fmt.Sprintf("已加入 %d / 17 台设备 · 所有设备使用同一份组网码", len(m.Members)))
+					muted(c, fmt.Sprintf("已加入 %d / 17 台设备", len(m.Members)))
 				})
-				s.btn(c, "group-invite", "查看组网码", "primary", func() { s.hubCommand("group", "group") })
+				if m.TimedEnrollment {
+					s.btn(c, "group-invite", "邀请设备", "primary", func() { s.inviteDevice(s.deviceHub, "") })
+					s.more(c, "admin-options", "管理选项", func(menu *ui.Menu) {
+						if menu.Item("重置管理码").Danger().Chosen() {
+							s.rotateAdmin(false)
+						}
+						if menu.Item("重置并撤销全部管理员").Danger().Chosen() {
+							s.rotateAdmin(true)
+						}
+					})
+				}
 			})
+			if !m.TimedEnrollment {
+				muted(c, "请升级 Hub 后使用限时邀请。")
+			}
+			for _, invite := range m.Invitations {
+				line(c)
+				row(c, func() {
+					group(c, func() {
+						body(c, fmt.Sprintf("邀请 %s · 剩余 %d 次", invite.ID, invite.Remaining))
+						muted(c, "到期 "+time.Unix(invite.Expires, 0).Local().Format("01-02 15:04:05"))
+					})
+					s.btn(c, "renew-"+invite.ID, "重新生成", "", func() { s.inviteDevice(s.deviceHub, invite.ID) })
+					s.btn(c, "revoke-"+invite.ID, "撤销", "danger", func() {
+						s.ask("撤销邀请？", "未使用的次数将失效，已加入的成员保留。", "撤销邀请", true, nil, func([]string) { s.hubCommand("revoke-"+invite.ID, "") })
+					})
+				})
+			}
 			for _, v := range m.Members {
 				line(c)
 				row(c, func() {
 					ui.Text(c, v.Name).SingleLine().Grow(1).MinWidth(0).Tooltip(v.Name)
 					body(c, v.Address.String())
+					if v.Admin {
+						s.btn(c, v.DemoteAction(), "管理员", "quiet", func() {
+							s.ask("撤销管理权限？", v.Name+" · "+v.Address.String()+"\n保留成员身份。持有管理码仍可重新取得权限，必要时请重置管理码。", "撤销管理权限", true, nil, func([]string) { s.hubCommand(v.DemoteAction(), "") })
+						})
+					} else {
+						muted(c, "成员")
+					}
+					if m.GroupAdmin {
+						seen := "暂无记录"
+						if t := m.LastSeen[v.Address.String()]; t > 0 {
+							seen = time.Unix(t, 0).Local().Format("2006-01-02 15:04:05")
+						}
+						muted(c, "最后在线 "+seen)
+						s.btn(c, v.RemoveAction(), "移除", "danger", func() {
+							s.ask("移除设备？", v.Name+" · "+v.Address.String()+"\n指纹 "+meshFingerprint(v.Key)+"\n将撤销设备身份并释放地址。其他成员同步后断开与它的连接。持有管理码仍可加入，必要时请先重置管理码。", "移除设备", true, nil, func([]string) { s.hubCommand(v.RemoveAction(), "") })
+						})
+					}
 				})
 			}
 		})
@@ -172,25 +222,43 @@ func (s *desktopUI) loginHub() {
 				return err
 			}, func() {
 				result.Invite = ""
-				s.hub, s.hubProblem = &result, ""
+				s.hub, s.hubProblem, s.deviceHub = &result, "", false
 			})
 		})
 }
 
 func (s *desktopUI) hubCommand(action, slot string) {
+	s.runHub(action, slot, s.deviceHub)
+}
+func (s *desktopUI) runHub(action, slot string, device bool) {
+	fetch := s.hubBackend(device)
 	var result relay.Management
 	s.run(func() error {
 		var err error
-		result, err = s.backend.HubAction(s.ctx, action)
+		result, err = fetch(s.ctx, action)
 		return err
 	}, func() {
 		// Invitations belong to the explicit reveal dialog only. Never cache
 		// them in the management snapshot used for rendering or polling.
 		invite := result.Invite
 		result.Invite = ""
-		s.hub, s.hubProblem = &result, ""
-		if action == "group" {
-			s.reveal("Hub 组网码", "仅分享给可信设备。持有码的人可以加入网络并访问成员虚拟 IP 上开放的服务。请留意剪贴板历史。", invite)
+		s.hub, s.hubProblem, s.deviceHub = &result, "", device
+		if strings.HasPrefix(action, "issue-") {
+			if len(result.Invitations) == 0 || !strings.HasPrefix(invite, relay.GroupPrefix) {
+				s.toast("未收到有效邀请，请升级 Hub")
+				return
+			}
+			item := result.Invitations[len(result.Invitations)-1]
+			s.reveal("组网邀请码", fmt.Sprintf("可使用 %d 次。设备加入后长期有效。请私下分享，此码仅显示一次。", item.Remaining), invite)
+			s.modal.expires = item.Expires
+			return
+		}
+		if action == "rotate-admin" || action == "rotate-revoke" {
+			if device && action == "rotate-revoke" {
+				s.hub = nil
+				s.deviceHub = false
+			}
+			s.reveal("新 Hub 管理码", "仅交给管理员。旧管理码和未使用的邀请已失效，请妥善保存。", invite)
 			return
 		}
 		if slot == "" {

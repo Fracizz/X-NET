@@ -37,14 +37,13 @@ func (m *hubManager) manage(ctx context.Context, action string) (relay.Managemen
 	if m.code == "" {
 		return relay.Management{}, errors.New("请先输入 Hub 管理码")
 	}
-	switch action {
-	case "status", "group", "rotate-a", "rotate-b", "invite-a", "invite-b":
-	default:
-		return relay.Management{}, errors.New("未知的 Hub 操作")
-	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return relay.Manage(ctx, m.code, action)
+	v, err := relay.Manage(ctx, m.code, action)
+	if err == nil && (action == "rotate-admin" || action == "rotate-revoke") {
+		m.code = v.Invite
+	}
+	return v, err
 }
 func (m *hubManager) logout() {
 	m.mu.Lock()

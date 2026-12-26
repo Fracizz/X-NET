@@ -40,6 +40,7 @@ func Public(private [32]byte) ([32]byte, error) {
 }
 
 type Link struct {
+	peer             [32]byte
 	device           *device.Device
 	plain, encrypted chan []byte
 	done             chan struct{}
@@ -66,7 +67,7 @@ func New(private, peer [32]byte, allowed []netip.Prefix, send func([]byte) error
 		}
 		fmt.Fprintf(&config, "allowed_ip=%s\n", p)
 	}
-	l := &Link{
+	l := &Link{peer: peer,
 		plain:     make(chan []byte, queueSize),
 		encrypted: make(chan []byte, queueSize),
 		done:      make(chan struct{}),
@@ -150,4 +151,17 @@ func enqueue(q chan []byte, p []byte) {
 	case q <- bytes.Clone(p):
 	default:
 	}
+}
+
+// UpdateAllowed changes the existing peer in place, preserving its session.
+func (l *Link) UpdateAllowed(allowed []netip.Prefix) error {
+	var config strings.Builder
+	fmt.Fprintf(&config, "public_key=%x\nupdate_only=true\nreplace_allowed_ips=true\n", l.peer)
+	for _, p := range allowed {
+		if !p.Addr().Is4() || p.Masked() != p {
+			return errors.New("wire: expected masked IPv4 prefix")
+		}
+		fmt.Fprintf(&config, "allowed_ip=%s\n", p)
+	}
+	return l.device.IpcSet(config.String())
 }

@@ -61,6 +61,31 @@ def probe(address, source):
             assert udp.recv(4096) == source.encode() + data, "wrong UDP payload or source"
 
 
+def continuous_echo():
+    with socket.socket() as listener:
+        listener.bind((LAN, PORT + 1))
+        listener.listen()
+        print("ready", flush=True)
+        conn, _ = listener.accept()
+        with conn:
+            while data := conn.recv(4096):
+                conn.sendall(data)
+
+
+def continuous_client(done):
+    with socket.create_connection((LAN, PORT + 1), timeout=4) as conn, conn.makefile("rb") as stream:
+        count = 0
+        while not Path(done).exists():
+            data = os.urandom(8192)
+            conn.sendall(data)
+            assert stream.read(len(data)) == data, f"stream interrupted after {count} responses"
+            count += 1
+            if count == 1:
+                print("ready", flush=True)
+            time.sleep(.05)
+        assert count > 20
+
+
 def stop(proc):
     # The ai wrapper launches its own child in the same private process group.
     if proc.poll() is not None:
@@ -180,10 +205,12 @@ def run(binary, base, cleanup):
     if os.environ.get("XNET_GROUP_TEST") == "1":
         # Normally force the integrated relay to test it independently of ICE.
         relay_only = os.environ.get("XNET_GROUP_DIRECT") != "1"
+        if not relay_only:
+            pair("a", "b", "198.19.1")
         pair("hub", "lan", "198.18.3")
         cmd("lan", "ip", "route", "add", HUB + "/32", "via", "198.18.3.1")
-        code = cli("hub", *args, "-group-code")
-        assert code.startswith("xnh1.")
+        admin = cli("hub", *args, "-admin-code")
+        assert admin.startswith("xna1.")
         hub = service("hub", binary, *args)
         started(hub, lambda: addr in cmd("hub", "ss", "-H", "-lnt"))
         def launch(node):
@@ -194,14 +221,20 @@ def run(binary, base, cleanup):
             return wait(node, lambda s: s["Mesh"]["VirtualReady"]
                         and len(s["Mesh"]["Peers"] or []) == count
                         and all(p["Online"] and (not relay_only or p["Path"] == "relay") for p in s["Mesh"]["Peers"]))["Mesh"]
-        def native(mode, data=""):
-            subprocess.run([*nodes["b"], os.environ["XNET_TEST_PIPE"], "-test.run=^TestLiveNative$"],
-                           env={**env("b"), "XNET_NATIVE_SHOTS": os.getenv("XNET_SCREENSHOTS", ""),
+        def native(mode, data="", node="b"):
+            subprocess.run([*nodes[node], os.environ["XNET_TEST_PIPE"], "-test.run=^TestLiveNative$"],
+                           env={**env(node), "XNET_NATIVE_SHOTS": os.getenv("XNET_SCREENSHOTS", ""),
                                 "XNET_NATIVE_MODE": mode}, input=data, text=True, check=True, timeout=30)
         devices = ("a", "b", "lan")
         clients, addresses = {}, {}
         for node in devices:
             clients[node] = launch(node)
+            code = admin if node == "a" else cli("a", "mesh", "invite")
+            if node != "a":
+                assert code.startswith("xni1.")
+                pending = json.loads(cli("a", "mesh", "invitations"))
+                assert len(pending) == 1 and pending[0]["Remaining"] == 1
+                assert 285 <= pending[0]["Expires"] - int(time.time()) <= 300
             if node == "b" and os.getenv("XNET_TEST_PIPE"):
                 native("group", code)
                 result = cli(node, "mesh", "status")
@@ -209,9 +242,13 @@ def run(binary, base, cleanup):
                 result = cli(node, "mesh", "join", "-", data=code)
             assert code not in result and "xnr1." not in result
             view = json.loads(result)
+            assert view["Admin"] == (node == "a")
             assert view["Managed"] and view["Running"] and view["AutoStart"]
             assert view["Name"] == socket.gethostname()
             addresses[node] = view["Address"]
+        if os.getenv("XNET_TEST_PIPE"):
+            native("device-invite", node="a")
+        assert not json.loads(cli("a", "mesh", "invitations"))
         assert len(set(addresses.values())) == 3
         for node in devices:
             group_ready(node)
@@ -219,7 +256,60 @@ def run(binary, base, cleanup):
             for other in devices:
                 if other != node:
                     cli(node, "ping", addresses[other])
-        print("PASS: one shared code, three clients, six live paths", flush=True)
+        print("PASS: administrator and two single-use invitations, three clients, six live paths", flush=True)
+        def office(state):
+            return next((p for p in state["Mesh"]["Peers"] or [] if p["Address"] == addresses["b"]), {})
+
+        def wait_office(predicate):
+            return wait("a", lambda s: predicate(office(s)))
+
+        def index(node):
+            return json.loads(cmd(node, "ip", "-j", "link", "show", "dev", "X-Net"))[0]["ifindex"]
+
+        if not relay_only:
+            wait_office(lambda p: p.get("Path") == "direct")
+        interfaces = [index(node) for node in ("a", "b")]
+        cli("b", "mesh", "share", addresses["a"], PREFIX)
+        wait_office(lambda p: PREFIX in (p.get("Offered") or []))
+        cli("a", "mesh", "accept", addresses["b"], PREFIX)
+        wait_office(lambda p: p.get("Active") == [PREFIX] and p.get("LatencyMS", 0) > 0)
+        for node, path in (("a", "tunnel"), ("b", "local")):
+            result = json.loads(cli(node, "probe", LAN, str(PORT)))
+            assert result["Path"] == path and result["Reachable"], result
+        service("lan", sys.executable, SCRIPT, "--continuous-echo", ready=True)
+        done = base / "finish"
+        stream = service("a", sys.executable, SCRIPT, "--continuous-client", str(done), ready=True)
+        wait_office(lambda p: p["TxBytes"] > 8192 and p["RxBytes"] > 8192 and p["RxBps"] > 0)
+        conflict = "192.168.23.0/24"
+        cli("b", "mesh", "share", addresses["a"], conflict)
+        wait_office(lambda p: conflict in (p.get("Offered") or []))
+        cli("a", "mesh", "accept", addresses["b"], conflict)
+        wait_office(lambda p: "冲突" in p.get("RouteProblems", {}).get(conflict, ""))
+        cmd("a", "ip", "addr", "del", "192.168.23.1/24", "dev", "a-hub")
+        wait_office(lambda p: conflict in (p.get("Active") or []))
+        cli("b", "mesh", "unshare", addresses["a"], conflict)
+        wait_office(lambda p: p.get("RouteProblems", {}).get(conflict) == "对方未共享")
+        cli("a", "mesh", "drop", addresses["b"], conflict)
+        cli("lan", "mesh", "leave")
+        group_ready("a", 1)
+        group_ready("b", 1)
+        cli("lan", "mesh", "join", "-", data=cli("a", "mesh", "invite"))
+        group_ready("a")
+        group_ready("b")
+        assert [index(node) for node in ("a", "b")] == interfaces
+        time.sleep(float(os.getenv("XNET_SOAK_SECONDS", "1")))
+        done.touch()
+        assert stream.wait(timeout=6) == 0
+        print("PASS: continuous TCP, stable adapters, hot grants, conflict recovery, member churn, RTT, traffic, service probes", flush=True)
+        if not relay_only:
+            cmd("a", "ip", "link", "set", "a-b", "down")
+            wait_office(lambda p: p.get("Path") == "relay" and p.get("Online"))
+            wait("b", lambda s: any(p["Address"] == addresses["a"] and p["Path"] == "relay" and p["Online"]
+                                    for p in s["Mesh"]["Peers"]))
+            cli("a", "ping", addresses["b"])
+            cmd("a", "ip", "link", "set", "a-b", "up")
+            wait_office(lambda p: p.get("Path") == "direct")
+            print("PASS: ICE direct to relay and back", flush=True)
         if os.getenv("XNET_TEST_PIPE"):
             native("rename")
         else:
@@ -229,20 +319,47 @@ def run(binary, base, cleanup):
                                      for p in s["Mesh"]["Peers"]))
         stop(clients["b"])
         stop(hub)
+        wait_office(lambda p: not p.get("Online") and not p.get("Active") and LAN not in routes("a"))
         hub = service("hub", binary, *args)
         started(hub, lambda: addr in cmd("hub", "ss", "-H", "-lnt"))
         launch("b")
         view = group_ready("b")
         assert view["Name"] == "办公室" and view["Address"] == addresses["b"]
+        wait_office(lambda p: p.get("Active") == [PREFIX])
+        assert json.loads(cli("a", "probe", LAN, str(PORT)))["Reachable"]
         cli("a", "mesh", "share", addresses["b"], "192.168.23.0/24")
         wait("b", lambda s: any(p["Offered"] == ["192.168.23.0/24"] for p in s["Mesh"]["Peers"]))
         assert all(not p["Offered"] for p in group_ready("lan")["Peers"])
         cli("b", "mesh", "leave")
         for node in ("a", "lan"):
             assert not group_ready(node, 1)["Peers"][0]["Shared"]
-        cli("b", "mesh", "join", "-", data=code)
+        cli("b", "mesh", "join", "-", data=cli("a", "mesh", "invite"))
         assert all(not p["Shared"] for p in group_ready("a")["Peers"])
         print("PASS: rename, client and Hub restart, targeted grants, leave and rejoin", flush=True)
+        before = group_ready("lan")
+        upgraded = json.loads(cli("lan", "mesh", "join", "-", data=admin))
+        assert upgraded["Admin"] and upgraded["Fingerprint"] == before["Fingerprint"]
+        assert upgraded["Address"] == before["Address"]
+        ticket = cli("lan", "mesh", "invite", "30", "2")
+        pending = json.loads(cli("a", "mesh", "invitations"))
+        assert len(pending) == 1 and pending[0]["Remaining"] == 2
+        assert not json.loads(cli("a", "mesh", "revoke", pending[0]["ID"]))
+        stop(clients["a"])
+        launch("a")
+        assert group_ready("a")["Admin"]
+        rotated = json.loads(cli("a", "mesh", "manage", "rotate-revoke"))["Invite"]
+        assert rotated.startswith("xna1.") and rotated != admin
+        for node in devices:
+            wait(node, lambda s: not s["Mesh"]["Admin"] and s["Mesh"]["VirtualReady"])
+        for denied in (admin, ticket):
+            try:
+                cli("a", "mesh", "join", "-", data=denied)
+            except RuntimeError:
+                continue
+            raise AssertionError("invalid credential elevated existing member")
+        restored = json.loads(cli("a", "mesh", "join", "-", data=rotated))
+        assert restored["Admin"] and restored["Address"] == addresses["a"]
+        print("PASS: CLI defaults, batch revocation, promotion, admin restart, revoke all and restore", flush=True)
         return
 
     codes = [line.split()[1] for line in cli("hub", *args, "-codes").splitlines()]
@@ -343,7 +460,11 @@ def run(binary, base, cleanup):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("assertions required; disable Python optimization")
-    if sys.argv[1:2] == ["--echo"]:
+    if sys.argv[1:2] == ["--continuous-echo"]:
+        continuous_echo()
+    elif sys.argv[1:2] == ["--continuous-client"]:
+        continuous_client(sys.argv[2])
+    elif sys.argv[1:2] == ["--echo"]:
         echo(sys.argv[2])
     elif sys.argv[1:2] == ["--probe"]:
         probe(*sys.argv[2:])

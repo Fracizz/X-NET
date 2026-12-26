@@ -57,12 +57,14 @@ func (g *Gateway) echo(ip header.IPv4) {
 		return
 	}
 	dst := netip.AddrFrom4(ip.DestinationAddress().As4())
-	for _, p := range g.shared {
-		if p.Contains(dst) && p.Bits() <= 30 {
-			hostMask := ^uint32(0) >> p.Bits()
-			if binary.BigEndian.Uint32(dst.AsSlice())&hostMask == hostMask {
-				return
-			}
+	p, parent := g.lookup(dst)
+	if parent == nil {
+		return
+	}
+	if p.Bits() <= 30 {
+		hostMask := ^uint32(0) >> p.Bits()
+		if binary.BigEndian.Uint32(dst.AsSlice())&hostMask == hostMask {
+			return
 		}
 	}
 	if !g.admitEcho(time.Now()) {
@@ -71,7 +73,7 @@ func (g *Gateway) echo(ip header.IPv4) {
 	out := slices.Clone(ip)
 	go func() {
 		defer g.finishEcho()
-		ctx, cancel := context.WithTimeout(g.ctx, 3*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 		defer cancel()
 		reply := header.ICMPv4(out.Payload())
 		if !g.ping(ctx, dst, len(reply.Payload())) || ctx.Err() != nil {

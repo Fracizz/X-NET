@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -156,5 +157,49 @@ func TestDynamicPair(t *testing.T) {
 	}
 	if err := validate(ip("10.0.0.1"), nil, nil); err == nil {
 		t.Fatal("accepted missing peer")
+	}
+}
+
+func TestMeshRouteChangesRetryWithoutReplacingAdapter(t *testing.T) {
+	parse := netip.MustParsePrefix
+	overlay, kept, blocked := parse("10.89.0.0/24"), parse("192.168.21.0/24"), parse("192.168.22.0/24")
+	table := []netip.Prefix{blocked}
+	var changes []string
+	var failDelete bool
+	a := Adapter{
+		local: netip.MustParseAddr("10.89.0.1"), routes: []netip.Prefix{overlay, kept},
+		table: func() ([]netip.Prefix, error) { return table, nil },
+		change: func(p netip.Prefix, add bool) error {
+			if p != blocked {
+				t.Fatalf("unrelated route changed: %v", p)
+			}
+			if add {
+				changes = append(changes, "add")
+				return nil
+			}
+			changes = append(changes, "del")
+			if failDelete {
+				return errors.New("temporary failure")
+			}
+			return nil
+		},
+	}
+	want := []netip.Prefix{kept, blocked}
+	active, err := a.UpdateMesh(want)
+	var conflicts MeshConflicts
+	if !errors.As(err, &conflicts) || !slices.Equal(active, want[:1]) || len(changes) != 0 {
+		t.Fatal(active, err, changes)
+	}
+	table = nil
+	if active, err = a.UpdateMesh(want); err != nil || !slices.Equal(active, want) {
+		t.Fatal(active, err)
+	}
+	failDelete = true
+	if active, err = a.UpdateMesh(want[:1]); err == nil || !slices.Equal(active, want[:1]) {
+		t.Fatal(active, err)
+	}
+	failDelete = false
+	if _, err = a.UpdateMesh(want[:1]); err != nil || !slices.Equal(changes, []string{"add", "del", "del"}) {
+		t.Fatal(changes, err)
 	}
 }

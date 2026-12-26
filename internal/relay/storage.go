@@ -68,7 +68,7 @@ func (h *Hub) persist(change func(*config)) error {
 		return err
 	}
 	cfg := config{Overlay: defaultNetwork}
-	if json.Unmarshal(raw, &cfg) != nil || cfg.Admin != h.admin || pin(cfg.Cert) != h.Codes[0].Pin || cfg.Overlay != h.Codes[0].Overlay || cfg.Tokens != h.tokens || cfg.Group != h.group || !slices.Equal(cfg.Members, h.members) {
+	if json.Unmarshal(raw, &cfg) != nil || cfg.Admin != h.admin || pin(cfg.Cert) != h.Codes[0].Pin || cfg.Overlay != h.Codes[0].Overlay || cfg.Tokens != h.tokens || cfg.Group != "" || !slices.Equal(cfg.Invitations, h.invitations) || !slices.Equal(cfg.Members, h.members) {
 		return errors.New("Hub 身份文件已变更")
 	}
 	change(&cfg)

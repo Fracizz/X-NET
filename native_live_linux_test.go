@@ -39,8 +39,8 @@ func (b *livePanel) Mesh(args []string) (v MeshView, err error) {
 	err = b.call(&v, append([]string{"mesh"}, args...)...)
 	return
 }
-func (b *livePanel) Probe(host, port string) (v ProbeResult, err error) {
-	err = b.call(&v, "probe", host, port)
+func (b *livePanel) Probe(host, port string, scope ...string) (v ProbeResult, err error) {
+	err = b.call(&v, append([]string{"probe", host, port}, scope...)...)
 	return
 }
 func (b *livePanel) Peers() ([]agent.Peer, error)          { return agent.Peers() }
@@ -88,6 +88,23 @@ func TestLiveNative(t *testing.T) {
 		wait()
 	}
 	switch mode {
+	case "device-invite":
+		click("邀请设备")
+		click("生成邀请码")
+		if s.modal == nil || !strings.HasPrefix(s.modal.secret, relay.GroupPrefix) || s.hub == nil || len(s.hub.Invitations) != 1 || s.hub.Invite != "" {
+			t.Fatal("device invitation missing")
+		}
+		click("复制")
+		if !strings.HasPrefix(v.Clipboard(), relay.GroupPrefix) {
+			t.Fatal("clipboard missing invite")
+		}
+		click("Hub 管理")
+		nativeShot(t, v, "live-invitations")
+		click("撤销")
+		click("撤销邀请")
+		if len(s.hub.Invitations) != 0 {
+			t.Fatal("live revocation failed")
+		}
 	case "group":
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {
@@ -183,7 +200,7 @@ func TestLiveNative(t *testing.T) {
 			if len(s.state.Active) == 0 {
 				t.Fatal("mapping not active")
 			}
-			s.dualProbe(s.state.Active[0], false)
+			s.serviceProbe(s.state.Active[0], false)
 			s.modal.fields[0].Value = "10.201.252.17"
 			s.modal.fields[1].Value = "37221"
 			v.Frame()
@@ -196,4 +213,9 @@ func TestLiveNative(t *testing.T) {
 	default:
 		t.Fatal("unknown scenario")
 	}
+}
+
+func (b *livePanel) HubDevice(ctx context.Context, action string) (v relay.Management, err error) {
+	err = b.call(&v, "mesh", "manage", action)
+	return
 }

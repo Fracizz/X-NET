@@ -117,7 +117,7 @@ func (s *desktopUI) dualAccept(prefix string) {
 	})
 }
 
-func (s *desktopUI) dualProbe(prefix Prefix, local bool) {
+func (s *desktopUI) serviceProbe(prefix Prefix, local bool, scope ...string) {
 	path := "经隧道访问接入网段 "
 	if local {
 		path = "从本机访问共享网段 "
@@ -135,7 +135,7 @@ func (s *desktopUI) dualProbe(prefix Prefix, local bool) {
 		var result ProbeResult
 		s.run(func() error {
 			var err error
-			result, err = s.backend.Probe(host, port)
+			result, err = s.backend.Probe(host, port, scope...)
 			if err != nil {
 				return err
 			}
@@ -469,7 +469,7 @@ func (s *desktopUI) dualSubnetCard(c *ui.Context, local, full bool) {
 					}
 				})
 				if full && sub.active {
-					s.btn(c, id+"-test", "验证服务", "quiet", func() { s.dualProbe(sub.access, local) })
+					s.btn(c, id+"-test", "验证服务", "quiet", func() { s.serviceProbe(sub.access, local) })
 				}
 				label, undo, cmd, reason := "接入", "取消接入", "drop", "这将移除对应的临时路由和接入授权。"
 				if local {

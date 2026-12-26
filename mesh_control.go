@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"time"
+
 	"x-net/internal/meshrelay"
 	"x-net/internal/wire"
 )
@@ -14,6 +16,9 @@ import (
 type MeshPeerView struct {
 	Name, Address, Fingerprint, Path  string
 	Online                            bool
+	LatencyMS                         int64
+	TxBytes, RxBytes, TxBps, RxBps    uint64
+	RouteProblems                     map[string]string `json:",omitempty"`
 	Shared, Accepted, Offered, Active []Prefix
 }
 type MeshRelayView struct {
@@ -21,6 +26,7 @@ type MeshRelayView struct {
 	Online bool
 }
 type MeshView struct {
+	Admin                                       bool
 	Managed                                     bool
 	Running, VirtualReady, AutoStart            bool
 	Name, Address, Listen, Fingerprint, Problem string
@@ -36,6 +42,7 @@ type meshManager struct {
 	net         *meshNetwork
 	problem     string
 	managed     bool
+	revoked     bool
 	syncProblem string
 }
 
@@ -45,16 +52,18 @@ func meshFingerprint(key [32]byte) string {
 }
 func (m *meshManager) view() MeshView {
 	c := m.c
-	s := MeshView{Managed: m.managed, AutoStart: c.AutoStart, Running: m.net != nil, Name: c.Name, Listen: c.Listen, Problem: m.problem, Endpoints: c.Endpoints}
+	s := MeshView{Managed: m.managed, Admin: m.managed && !m.revoked && c.Admin, AutoStart: c.AutoStart, Running: m.net != nil, Name: c.Name, Listen: c.Listen, Problem: m.problem, Endpoints: c.Endpoints}
 	if !c.Address.IsValid() {
 		return s
 	}
 	s.Address = c.Address.String()
 	key, _ := wire.Public(c.Private)
 	s.Fingerprint = meshFingerprint(key)
+	var conflicts []Prefix
 	if n := m.net; n != nil {
 		n.mu.RLock()
 		s.Problem = n.problem
+		conflicts = n.conflicts
 		n.mu.RUnlock()
 		a := n.tun.Load()
 		s.VirtualReady = a != nil && !a.Closed()
@@ -71,7 +80,14 @@ func (m *meshManager) view() MeshView {
 		if n := m.net; n != nil {
 			p := n.peers[i]
 			p.mu.RLock()
+			v.TxBytes, v.RxBytes = p.tx.Load(), p.rx.Load()
 			if p.live() {
+				if time.Since(p.pongAt) < meshExpiry {
+					v.LatencyMS = p.rtt
+				}
+				if time.Since(p.sampleAt) < 3*time.Second {
+					v.TxBps, v.RxBps = p.txRate, p.rxRate
+				}
 				v.Online = true
 				v.Path = "relay"
 				if p.hint() != nil || p.ice.conn.Load() != nil || len(n.relays) == 0 {
@@ -84,9 +100,38 @@ func (m *meshManager) view() MeshView {
 			}
 			p.mu.RUnlock()
 		}
+		v.routeProblems(s, conflicts)
 		s.Peers = append(s.Peers, v)
 	}
 	return s
+}
+func (v *MeshPeerView) routeProblems(s MeshView, conflicts []Prefix) {
+	for _, r := range v.Accepted {
+		if slices.Contains(v.Active, r) {
+			continue
+		}
+		var reason string
+		switch {
+		case !s.Running:
+			reason = "网络已停止"
+		case !v.Online:
+			reason = "对端离线"
+		case !slices.Contains(v.Offered, r):
+			reason = "对方未共享"
+		case !s.VirtualReady:
+			reason = "虚拟网卡未就绪"
+		case slices.Contains(conflicts, r):
+			reason = "本机路由冲突，自动重试"
+		case s.Problem != "":
+			reason = "路由未安装，自动重试"
+		default:
+			reason = "正在安装路由"
+		}
+		if v.RouteProblems == nil {
+			v.RouteProblems = make(map[string]string)
+		}
+		v.RouteProblems[r.String()] = reason
+	}
 }
 func (m *meshManager) stop() {
 	m.syncProblem = ""
@@ -159,7 +204,7 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 	if len(args) == 0 {
 		return MeshView{}, errors.New("请使用 mesh status、init、card、add、up 或 down")
 	}
-	if args[0] == "join" || args[0] == "leave" || args[0] == "rename" {
+	if args[0] == "join" || args[0] == "leave" || args[0] == "forget" || args[0] == "rename" {
 		if e := p.groupCommand(args); e != nil {
 			return MeshView{}, e
 		}
@@ -240,7 +285,11 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 		return MeshView{}, e
 	}
 	m.c = next
-	if m.net != nil && args[0] != "autostart" {
+	if m.net != nil && args[0] != "autostart" && args[0] != "relay" {
+		if e = m.refreshPeers(); e != nil {
+			return MeshView{}, e
+		}
+	} else if m.net != nil && args[0] != "autostart" {
 		m.stop()
 		if e = p.upMesh(); e != nil {
 			return MeshView{}, e
@@ -248,7 +297,23 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 	}
 	return m.view(), nil
 }
+
+// The new configuration is already durable. Fail closed on a partial update.
+func (m *meshManager) refreshPeers() error {
+	if err := m.net.updatePeers(m.c.Peers); err != nil {
+		m.stop()
+		m.problem = err.Error()
+		return err
+	}
+	return nil
+}
 func (p *profile) dispatch(args []string) (any, error) {
+	if len(args) >= 2 && args[0] == "mesh" {
+		switch args[1] {
+		case "invite", "invitations", "revoke", "manage":
+			return p.mesh.adminCommand(args[1:])
+		}
+	}
 	m := &p.mesh
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -271,6 +336,8 @@ func (p *profile) dispatch(args []string) (any, error) {
 		switch args[0] {
 		case "peers":
 			return s.Peers, nil
+		case "probe":
+			return testMeshService(s, args)
 		case "ping":
 			if len(args) == 2 && s.VirtualReady {
 				for _, v := range s.Peers {

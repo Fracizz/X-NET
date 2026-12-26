@@ -128,8 +128,8 @@ func (s *desktopUI) shareMeshRoute(peer MeshPeerView) {
 }
 
 func (s *desktopUI) confirmMesh(label, text string, danger bool, args ...string) {
-	if s.state.Mesh != nil && s.state.Mesh.Running {
-		text += "\n更改会短暂重连。"
+	if s.state.Mesh != nil && s.state.Mesh.Running && len(args) > 0 && args[0] == "relay" {
+		text += "\n修改中继会短暂重连。"
 	}
 	s.ask(label+"？", text, label, danger, nil, func([]string) {
 		s.meshApply("已更新多设备网络", args...)
@@ -169,7 +169,7 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 				tile(c, iconMesh, 44, t.Accent)
 				if m.Managed {
 					title(c, "等待其他设备加入")
-					muted(c, "在其他设备的「概览」粘贴同一份组网码，设备会自动出现在这里。")
+					muted(c, "管理员可创建邀请，其他设备在「概览」粘贴邀请码即可加入。")
 					return
 				}
 				title(c, "还没有添加设备")
@@ -212,7 +212,7 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 			s.copy(c, "mesh-fingerprint", "复制指纹", m.Fingerprint)
 		})
 	}
-	muted(c, "设备和授权保存在本机。运行中修改会短暂重连。")
+	muted(c, "设备和授权保存在本机。修改中继会短暂重连。")
 }
 
 func meshLinks(m *MeshView) string {
@@ -271,14 +271,31 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 				}
 			})
 		})
-		subnet := func(id, label, cidr, status string, on, active bool, change func()) {
+		if p.Online {
+			latency := "延迟待测"
+			if p.LatencyMS > 0 {
+				latency = fmt.Sprintf("%d ms", p.LatencyMS)
+			}
+			muted(c, fmt.Sprintf("%s    ↑ %s/s    ↓ %s/s    累计发送 %s · 接收 %s", latency, hubBytes(p.TxBps), hubBytes(p.RxBps), hubBytes(p.TxBytes), hubBytes(p.RxBytes)))
+		}
+		subnet := func(id, label string, prefix Prefix, status string, on, active bool, change func()) {
+			cidr := prefix.String()
 			ui.Row(c.Key(id)).Margin(0, 0, 0, 46).Padding(8, 12).Gap(10).Radius(8).Background(t.Background).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, cidr).FontWeight(550).Shrink(0)
 				color := t.TextMuted
 				if active {
 					color = t.Success
 				}
-				ui.Text(c, status).FontSize(13).TextColor(color).SingleLine().Grow(1).MinWidth(0)
+				ui.Text(c, status).FontSize(13).TextColor(color).Tooltip(status).SingleLine().Grow(1).MinWidth(0)
+				if active && s.state.Mesh.Running {
+					s.btn(c, id+"-probe", "验证服务", "quiet", func() {
+						direction := "tunnel"
+						if label == "共享" {
+							direction = "local"
+						}
+						s.serviceProbe(prefix, label == "共享", p.Fingerprint, direction, cidr)
+					})
+				}
 				s.grant(c, id+"-grant", label+" "+cidr, on, false, change)
 			})
 		}
@@ -295,18 +312,18 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 			active := slices.Contains(p.Active, prefix)
 			status, label, cmd := "对方共享，未接入", "接入", "accept"
 			if accepted {
-				status, label, cmd = "对方共享，等待恢复", "取消接入", "drop"
+				status, label, cmd = p.RouteProblems[cidr], "取消接入", "drop"
 				if active {
 					status = "对方共享，已接入"
 				}
 			}
-			subnet(key+"-route-"+cidr, "接入", cidr, status, accepted, active, func() {
+			subnet(key+"-route-"+cidr, "接入", prefix, status, accepted, active, func() {
 				s.confirmMesh(label, p.Name+"（"+p.Address+"） · "+cidr+"\n接入设置会保存在本机。", accepted, s.grantArgs(p, cmd, cidr)...)
 			})
 		}
 		for _, prefix := range p.Shared {
 			cidr := prefix.String()
-			subnet(key+"-unshare-"+cidr, "共享", cidr, "我共享给对方", true, true, func() {
+			subnet(key+"-unshare-"+cidr, "共享", prefix, "我共享给对方", true, true, func() {
 				s.confirmMesh("撤销共享", p.Name+"（"+p.Address+"）将无法再通过本机访问 "+cidr+"。", true, s.grantArgs(p, "unshare", cidr)...)
 			})
 		}

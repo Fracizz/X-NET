@@ -24,37 +24,47 @@ const meshExpiry = 7 * time.Second
 // Each pair has independent pinned keys, an encrypted offer channel, a
 // WireGuard device and an optional gateway. No peer is a transit router.
 type meshLink struct {
-	spec      MeshPeer
-	tunnel    *wire.Link
-	gw        *lan.Gateway
-	ice       directPath
-	endpoints []netip.AddrPort
-	recentUDP atomic.Pointer[udpHint]
-	lastProbe atomic.Int64
-	mu        sync.RWMutex
-	last      time.Time
-	offered   []Prefix
-	active    []Prefix
+	spec                           MeshPeer
+	ctx                            context.Context
+	cancel                         context.CancelFunc
+	iceStarted                     bool
+	tx, rx                         atomic.Uint64
+	sampleAt                       time.Time
+	prevTx, prevRx, txRate, rxRate uint64
+	rtt                            int64
+	pingAt, pongAt                 time.Time
+	tunnel                         *wire.Link
+	gw                             *lan.Gateway
+	ice                            directPath
+	endpoints                      []netip.AddrPort
+	recentUDP                      atomic.Pointer[udpHint]
+	lastProbe                      atomic.Int64
+	mu                             sync.RWMutex
+	last                           time.Time
+	offered                        []Prefix
+	active                         []Prefix
 }
 type udpHint struct {
 	addr netip.AddrPort
 	at   time.Time
 }
 type meshNetwork struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	c       MeshConfig
-	pub     [32]byte
-	udp     *net.UDPConn
-	peers   []*meshLink
-	keys    map[[32]byte]*meshLink
-	relays  []*meshrelay.Client
-	blocked []Prefix
-	tun     atomic.Pointer[adapter.Adapter]
-	mu      sync.RWMutex
-	problem string
-	done    sync.WaitGroup
-	wake    chan struct{}
+	ctx       context.Context
+	cancel    context.CancelFunc
+	c         MeshConfig
+	pub       [32]byte
+	udp       *net.UDPConn
+	links     sync.RWMutex // protects peer membership and grants, before individual link locks
+	dirty     atomic.Bool
+	peers     []*meshLink
+	keys      map[[32]byte]*meshLink
+	relays    []*meshrelay.Client
+	tun       atomic.Pointer[adapter.Adapter]
+	mu        sync.RWMutex
+	problem   string
+	conflicts adapter.MeshConflicts
+	done      sync.WaitGroup
+	wake      chan struct{}
 }
 
 func openMeshNetwork(c MeshConfig) (*meshNetwork, error) {
@@ -78,34 +88,11 @@ func openMeshNetwork(c MeshConfig) (*meshNetwork, error) {
 	}
 	var err error
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &meshNetwork{ctx: ctx, cancel: cancel, c: c, udp: socket, keys: make(map[[32]byte]*meshLink), wake: make(chan struct{}, 1), blocked: []Prefix{meshOverlay}}
+	m := &meshNetwork{ctx: ctx, cancel: cancel, c: c, udp: socket, keys: make(map[[32]byte]*meshLink), wake: make(chan struct{}, 1)}
 	m.pub, _ = wire.Public(c.Private)
-	for _, spec := range c.Peers {
-		m.blocked = append(m.blocked, spec.Accepted...)
-	}
-	for _, spec := range c.Peers {
-		p := &meshLink{spec: spec, ice: directPath{incoming: make(chan iceOffer, 2)}}
-		for _, raw := range spec.Endpoints {
-			ep, e := netip.ParseAddrPort(raw)
-			if e == nil && allowedDirect(ep.Addr().AsSlice(), m.blocked) {
-				p.endpoints = append(p.endpoints, ep)
-			}
-		}
-		m.peers = append(m.peers, p)
-		m.keys[spec.Key] = p
-		allowed := append(slices.Clone(spec.Accepted), netip.PrefixFrom(spec.Address, 32))
-		p.tunnel, err = wire.New(c.Private, spec.Key, allowed, p.ice.send(func(b []byte) error { return m.send(p, b) }), func(b []byte) { m.receive(p, b) })
-		if err != nil {
-			m.close()
-			return nil, err
-		}
-		if len(spec.Shared) > 0 {
-			p.gw, err = lan.New(spec.Address, spec.Shared, p.tunnel.Write)
-			if err != nil {
-				m.close()
-				return nil, err
-			}
-		}
+	if err = m.updatePeers(c.Peers); err != nil {
+		m.close()
+		return nil, err
 	}
 	nic, err := adapter.OpenMesh(c.Address, []Prefix{meshOverlay}, m.outbound)
 	if err != nil {
@@ -118,6 +105,8 @@ func openMeshNetwork(c MeshConfig) (*meshNetwork, error) {
 	for _, code := range c.Relays {
 		r := meshrelay.Start(ctx, code, m.pub, func(sender [32]byte, data []byte) {
 			<-ready
+			m.links.RLock()
+			defer m.links.RUnlock()
 			if peer := m.keys[sender]; peer != nil {
 				peer.tunnel.In(data)
 			}
@@ -140,15 +129,103 @@ func (m *meshNetwork) close() {
 	if nic := m.tun.Swap(nil); nic != nil {
 		nic.Close()
 	}
-	for _, p := range m.peers {
-		if p.tunnel != nil {
-			p.tunnel.Close()
-		}
-		if p.gw != nil {
-			p.gw.Close()
-		}
+	m.links.Lock()
+	defer m.links.Unlock()
+	for _, p := range m.keys {
+		p.close()
+	}
+	m.keys = nil
+}
+func (p *meshLink) close() {
+	p.cancel()
+	if p.gw != nil {
+		p.gw.Close()
+	}
+	if p.tunnel != nil {
+		p.tunnel.Close()
 	}
 }
+
+func (m *meshNetwork) notify() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *meshNetwork) updatePeers(specs []MeshPeer) error {
+	m.links.Lock()
+	defer m.links.Unlock()
+	blocked := []Prefix{meshOverlay}
+	for _, spec := range specs {
+		blocked = append(blocked, spec.Accepted...)
+	}
+	var peers []*meshLink
+	keys := make(map[[32]byte]*meshLink)
+	for _, spec := range specs {
+		p := m.keys[spec.Key]
+		fresh := p == nil || p.spec.Address != spec.Address
+		if fresh {
+			p = &meshLink{spec: spec, ice: directPath{incoming: make(chan iceOffer, 2)}}
+			p.ctx, p.cancel = context.WithCancel(m.ctx)
+			// Register before allocating resources so failure cleanup owns this link.
+			if old := m.keys[spec.Key]; old != nil {
+				old.close()
+			}
+			m.keys[spec.Key] = p
+		}
+		var err error
+		if fresh || !slices.Equal(p.spec.Accepted, spec.Accepted) {
+			allowed := append(slices.Clone(spec.Accepted), netip.PrefixFrom(spec.Address, 32))
+			if fresh {
+				p.tunnel, err = wire.New(m.c.Private, spec.Key, allowed, p.ice.send(func(b []byte) error { return m.send(p, b) }), func(b []byte) { m.receive(p, b) })
+			} else {
+				err = p.tunnel.UpdateAllowed(allowed)
+			}
+			if err != nil {
+				return err
+			}
+			p.mu.Lock()
+			p.active = slices.DeleteFunc(p.active, func(r Prefix) bool { return !slices.Contains(spec.Accepted, r) })
+			p.mu.Unlock()
+		}
+		if p.gw == nil && len(spec.Shared) > 0 {
+			p.gw, err = lan.New(spec.Address, spec.Shared, p.writeData)
+		} else if p.gw != nil && !slices.Equal(p.spec.Shared, spec.Shared) {
+			err = p.gw.UpdateShares(spec.Shared)
+		}
+		if err != nil {
+			return err
+		}
+		p.endpoints = nil
+		for _, raw := range spec.Endpoints {
+			if ep, e := netip.ParseAddrPort(raw); e == nil && allowedDirect(ep.Addr().AsSlice(), blocked) {
+				p.endpoints = append(p.endpoints, ep)
+			}
+		}
+		if h := p.hint(); h != nil && !slices.Contains(p.endpoints, h.addr) {
+			p.recentUDP.Store(nil)
+		}
+		p.spec.Shared, p.spec.Accepted = spec.Shared, spec.Accepted
+		p.ice.blocked.Store(&blocked)
+		peers = append(peers, p)
+		keys[spec.Key] = p
+	}
+	for k, p := range m.keys {
+		if keys[k] != p {
+			p.close()
+		}
+	}
+	m.peers, m.keys = peers, keys
+	m.dirty.Store(true)
+	m.notify()
+	return nil
+}
+func (p *meshLink) writeData(b []byte) {
+	p.tx.Add(uint64(len(b)))
+	p.tunnel.Write(b)
+}
+
 func (p *meshLink) hint() *udpHint {
 	if h := p.recentUDP.Load(); h != nil && time.Since(h.at) < 3500*time.Millisecond {
 		return h
@@ -171,16 +248,21 @@ func (m *meshNetwork) readUDP() {
 		if n < 48 || n > 32+wire.MTU+32 {
 			continue
 		}
+		m.links.RLock()
 		p := m.keys[[32]byte(b[:32])]
 		if p == nil || !slices.Contains(p.endpoints, src) {
+			m.links.RUnlock()
 			continue
 		}
 		p.recentUDP.Store(&udpHint{src, time.Now()})
 		p.tunnel.In(b[32:n])
+		m.links.RUnlock()
 	}
 }
 func (m *meshNetwork) send(p *meshLink, b []byte) error {
-	if m.ctx.Err() != nil {
+	m.links.RLock()
+	defer m.links.RUnlock()
+	if p.ctx.Err() != nil {
 		return context.Canceled
 	}
 	if m.udp != nil && len(p.endpoints) > 0 {
@@ -219,13 +301,15 @@ func (m *meshNetwork) outbound(b []byte) {
 	if len(b) < 20 || m.ctx.Err() != nil {
 		return
 	}
+	m.links.RLock()
+	defer m.links.RUnlock()
 	dst := netip.AddrFrom4([4]byte(b[16:20]))
 	for _, p := range m.peers {
 		p.mu.RLock()
 		ok := p.live() && (dst == p.spec.Address || containsRoute(p.active, dst))
 		p.mu.RUnlock()
 		if ok {
-			p.tunnel.Write(b)
+			p.writeData(b)
 			return
 		}
 	}
@@ -234,9 +318,15 @@ func (m *meshNetwork) receive(p *meshLink, b []byte) {
 	if len(b) < 20 || m.ctx.Err() != nil {
 		return
 	}
+	m.links.RLock()
+	defer m.links.RUnlock()
+	if p.ctx.Err() != nil {
+		return
+	}
 	src, dst := netip.AddrFrom4([4]byte(b[12:16])), netip.AddrFrom4([4]byte(b[16:20]))
 	if dst != m.c.Address {
 		if src == p.spec.Address && p.gw != nil {
+			p.rx.Add(uint64(len(b)))
 			p.gw.In(b)
 		}
 		return
@@ -248,6 +338,20 @@ func (m *meshNetwork) receive(p *meshLink, b []byte) {
 		switch b[20] {
 		case 3:
 			p.ice.signal(b[21:])
+		case 5, 6:
+			if len(b) != 29 {
+				return
+			}
+			ts := int64(binary.BigEndian.Uint64(b[21:]))
+			p.mu.Lock()
+			if b[20] == 5 {
+				p.tunnel.Write(probe(m.c.Address, p.spec.Address, 6, ts))
+			} else if !p.pingAt.IsZero() && ts == p.pingAt.UnixNano() {
+				p.rtt = max(1, time.Since(p.pingAt).Milliseconds())
+				p.pongAt = time.Now()
+				p.pingAt = time.Time{}
+			}
+			p.mu.Unlock()
 		case 4:
 			var offers []Prefix
 			if json.Unmarshal(b[21:], &offers) != nil || check(offers, meshOverlay) != nil {
@@ -257,12 +361,13 @@ func (m *meshNetwork) receive(p *meshLink, b []byte) {
 			changed := !p.live() || !slices.Equal(p.offered, offers)
 			p.last = time.Now()
 			p.offered = offers
+			if changed {
+				p.active = slices.DeleteFunc(p.active, func(r Prefix) bool { return !slices.Contains(offers, r) })
+			}
 			p.mu.Unlock()
 			if changed {
-				select {
-				case m.wake <- struct{}{}:
-				default:
-				}
+				m.dirty.Store(true)
+				m.notify()
 			}
 		}
 		return
@@ -271,6 +376,7 @@ func (m *meshNetwork) receive(p *meshLink, b []byte) {
 	ok := p.live() && (src == p.spec.Address || containsRoute(p.active, src))
 	p.mu.RUnlock()
 	if nic := m.tun.Load(); ok && nic != nil {
+		p.rx.Add(uint64(len(b)))
 		nic.Write(b)
 	}
 }
@@ -279,11 +385,12 @@ func (m *meshNetwork) run() {
 	defer tick.Stop()
 	var installed []Prefix
 	var retry time.Time
-	sent := make(map[*meshLink]bool)
+
 	// Stagger initial handshakes on high-latency links. If one side is
 	// restarting it must also be able to initiate after a short delay.
 	var firstSend time.Time
 	for {
+		m.links.RLock()
 		var desired []Prefix
 		for _, p := range m.peers {
 			p.mu.RLock()
@@ -296,8 +403,8 @@ func (m *meshNetwork) run() {
 				}
 			}
 			p.mu.RUnlock()
-			if online && !sent[p] && len(m.relays) > 0 && m.udp != nil {
-				sent[p] = true
+			if online && !p.iceStarted && len(m.relays) > 0 && m.udp != nil {
+				p.iceStarted = true
 				var ip netip.Addr
 				if host, e := meshrelay.Validate(m.c.Relays[0]); e == nil {
 					if ep, e := netip.ParseAddrPort(host); e == nil {
@@ -305,16 +412,23 @@ func (m *meshNetwork) run() {
 					}
 				}
 				m.done.Go(func() {
-					p.ice.connectICE(m.ctx, m.c.Address, p.spec.Address, m.blocked, m.c.Address.Less(p.spec.Address), ip, p.tunnel)
+					for p.ctx.Err() == nil {
+						p.ice.connectICE(p.ctx, m.c.Address, p.spec.Address, nil, m.c.Address.Less(p.spec.Address), ip, p.tunnel)
+						select {
+						case <-p.ctx.Done():
+							return
+						case <-time.After(3 * time.Second):
+						}
+					}
 				})
 			}
 		}
 		nic := m.tun.Load()
-		if !slices.Equal(desired, installed) || nic == nil || nic.Closed() || (!retry.IsZero() && time.Now().After(retry)) {
+		if m.dirty.Swap(false) || !slices.Equal(desired, installed) || nic == nil || nic.Closed() || (!retry.IsZero() && time.Now().After(retry)) {
 			installed = slices.Clone(desired)
 			retry = time.Time{}
 			if m.install(desired) != nil {
-				retry = time.Now().Add(15 * time.Second)
+				retry = time.Now().Add(5 * time.Second)
 			}
 		}
 		haveRelay := slices.ContainsFunc(m.relays, func(r *meshrelay.Client) bool { return r.Online() })
@@ -333,11 +447,13 @@ func (m *meshNetwork) run() {
 					continue
 				}
 			}
+			p.sample(m.c.Address)
 			payload, _ := json.Marshal(p.spec.Shared)
 			pkt := append(probe(m.c.Address, p.spec.Address, 4, 0)[:21], payload...)
 			binary.BigEndian.PutUint16(pkt[2:], uint16(len(pkt)))
 			p.tunnel.Write(pkt)
 		}
+		m.links.RUnlock()
 		select {
 		case <-m.ctx.Done():
 			return
@@ -346,45 +462,54 @@ func (m *meshNetwork) run() {
 		}
 	}
 }
+func (p *meshLink) sample(me netip.Addr) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if now.Sub(p.sampleAt) < time.Second*9/10 {
+		return
+	}
+	tx, rx := p.tx.Load(), p.rx.Load()
+	if !p.sampleAt.IsZero() {
+		elapsed := now.Sub(p.sampleAt).Seconds()
+		p.txRate = uint64(float64(tx-p.prevTx) / elapsed)
+		p.rxRate = uint64(float64(rx-p.prevRx) / elapsed)
+	}
+	p.sampleAt, p.prevTx, p.prevRx = now, tx, rx
+	if p.live() && (p.pingAt.IsZero() || now.Sub(p.pingAt) > 3*time.Second) {
+		p.pingAt = now
+		p.tunnel.Write(probe(me, p.spec.Address, 5, now.UnixNano()))
+	}
+}
+
 func (m *meshNetwork) install(desired []Prefix) error {
+	nic := m.tun.Load()
+	var err error
+	if nic == nil || nic.Closed() {
+		nic, err = adapter.OpenMesh(m.c.Address, []Prefix{meshOverlay}, m.outbound)
+		m.tun.Store(nic)
+	}
+	var active []Prefix
+	if err == nil {
+		active, err = nic.UpdateMesh(desired)
+	}
+	m.mu.Lock()
+	m.problem = ""
+	m.conflicts = nil
+	if err != nil {
+		m.problem = err.Error()
+		errors.As(err, &m.conflicts)
+	}
+	m.mu.Unlock()
 	for _, p := range m.peers {
 		p.mu.Lock()
 		p.active = nil
-		p.mu.Unlock()
-	}
-	if nic := m.tun.Swap(nil); nic != nil {
-		nic.Close()
-	}
-	nic, err := adapter.OpenMesh(m.c.Address, append([]Prefix{meshOverlay}, desired...), m.outbound)
-	var conflicts adapter.MeshConflicts
-	if errors.As(err, &conflicts) {
-		desired = slices.DeleteFunc(slices.Clone(desired), func(p Prefix) bool { return slices.Contains(conflicts, p) })
-		nic, err = adapter.OpenMesh(m.c.Address, append([]Prefix{meshOverlay}, desired...), m.outbound)
-	}
-	if err != nil && len(desired) > 0 {
-		var fallback error
-		nic, fallback = adapter.OpenMesh(m.c.Address, []Prefix{meshOverlay}, m.outbound)
-		err = errors.Join(err, fallback)
-	}
-	m.tun.Store(nic)
-	m.mu.Lock()
-	m.problem = ""
-	if err != nil {
-		m.problem = err.Error()
-	} else if len(conflicts) > 0 {
-		m.problem = conflicts.Error()
-	}
-	m.mu.Unlock()
-	if err == nil {
-		for _, p := range m.peers {
-			p.mu.Lock()
-			for _, r := range p.spec.Accepted {
-				if slices.Contains(desired, r) {
-					p.active = append(p.active, r)
-				}
+		for _, r := range p.spec.Accepted {
+			if p.live() && slices.Contains(p.offered, r) && slices.Contains(active, r) {
+				p.active = append(p.active, r)
 			}
-			p.mu.Unlock()
 		}
+		p.mu.Unlock()
 	}
 	return err
 }

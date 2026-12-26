@@ -24,12 +24,15 @@ import (
 //go:embed SKILL.md
 var skill string
 
-const appVersion = "0.7.0-beta.1"
+const appVersion = "0.7.0-beta.2"
 
 const usage = "X-Net " + appVersion + `  |  Windows / Linux x64 • 多设备组网
   x-net                          Windows 桌面
-  x-net mesh join -                       从标准输入读取 Hub 组网码，自动加入
-  x-net mesh rename NAME | leave          重命名本机或退出 Hub 网络
+  x-net mesh join -                       从标准输入读取组网邀请码或管理码，自动加入
+  x-net mesh invite [分钟 [次数]]          默认 5 分钟 1 次，加入后长期有效
+  x-net mesh invitations | revoke ID      查看有效邀请或撤销
+  x-net mesh manage status|rotate-admin|rotate-revoke|remove-公钥|demote-公钥
+  x-net mesh rename NAME | leave | forget  重命名、退出或仅在本地忘记 Hub 网络
   x-net mesh init NAME 10.89.0.N [PORT]   创建独立设备身份
   x-net mesh card|status|up|down          设备卡、状态、启动或停止网络
   x-net mesh add - | remove IP            从标准输入导入设备卡或按虚拟 IP 移除
@@ -38,7 +41,7 @@ const usage = "X-Net " + appVersion + `  |  Windows / Linux x64 • 多设备组
   x-net mesh share|unshare|accept|drop PEER_IP CIDR   按设备授权网段
   x-net mesh autostart on|off             下次启动客户端时加入多设备网络
   x-net relay -host HOST:16006 [-listen :16006] [-data relay.json] [-code]
-  x-net hub -host HOST:PORT [-listen :16004] [-data hub.json] [-overlay 10.88.0.0/30] [-codes | -admin-code | -group-code]
+  x-net hub -host HOST:PORT [-listen :16004] [-data hub.json] [-overlay 10.88.0.0/30] [-codes | -admin-code]
   x-net stun -listen :16005      可选的 UDP 地址发现服务
   x-net service install|status|uninstall   Windows 开机服务
   x-net probe IPv4 PORT         验证已共享或已接入的单个 TCP 服务
@@ -135,11 +138,11 @@ func start(args []string) error {
 			want = 4
 		}
 		if len(args) != want || args[want-1] != "-" {
-			return errors.New("请通过标准输入传入组网码、设备卡或中继码，最后一个参数使用 -")
+			return errors.New("请通过标准输入传入组网邀请码、管理码、设备卡或中继码，最后一个参数使用 -")
 		}
 		scanner := bufio.NewScanner(os.Stdin)
 		if !scanner.Scan() {
-			return errors.New("未收到组网码、设备卡或中继码")
+			return errors.New("未收到组网邀请码、管理码、设备卡或中继码")
 		}
 		args[want-1] = strings.TrimSpace(scanner.Text())
 	}
@@ -157,6 +160,14 @@ func start(args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(args) >= 2 && args[0] == "mesh" && args[1] == "invite" {
+		var code string
+		if json.Unmarshal(out, &code) != nil || !strings.HasPrefix(code, relay.GroupPrefix) {
+			return errors.New("Hub 未返回组网邀请码")
+		}
+		fmt.Println(code)
+		return nil
+	}
 	fmt.Println(string(out))
 	return nil
 }
@@ -166,14 +177,14 @@ func hub(args []string) error {
 	listen := f.String("listen", ":16004", "服务监听地址")
 	path := f.String("data", "hub.json", "身份文件路径")
 	overlay := f.String("overlay", "", "初次创建时使用的私网 /30，默认 10.88.0.0/30")
-	group := f.Bool("group-code", false, "仅在私有终端查看多设备共用的 Hub 组网码")
-	admin := f.Bool("admin-code", false, "仅在私有终端查看 MyGo 管理码")
+
+	admin := f.Bool("admin-code", false, "仅在私有终端查看 Hub 管理码")
 	codes := f.Bool("codes", false, "只生成或显示两枚邀请码，请在私有终端使用")
 	if e := f.Parse(args); e != nil {
 		return e
 	}
-	if *admin && *codes || *group && (*admin || *codes) {
-		return errors.New("管理码、组网码与双端邀请码请分别读取")
+	if *admin && *codes {
+		return errors.New("管理码与双端邀请码请分别读取")
 	}
 	if _, p, e := net.SplitHostPort(*host); e != nil || p == "" {
 		return errors.New("请指定 -host 主机:端口")
@@ -182,10 +193,7 @@ func hub(args []string) error {
 	if e != nil {
 		return e
 	}
-	if *group {
-		fmt.Println(h.GroupCode())
-		return nil
-	}
+
 	if *admin {
 		fmt.Println(h.AdminCode())
 		return nil
@@ -197,7 +205,7 @@ func hub(args []string) error {
 		return nil
 	}
 	s := http.Server{Addr: *listen, Handler: h, TLSConfig: h.TLS, ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 40 * time.Second, MaxHeaderBytes: 8192}
-	meshrelay.Attach(&s, h.AllowRelay)
-	fmt.Fprintln(os.Stderr, "X-Net Hub", *listen, "· 请在私有终端使用相同参数追加 -group-code 取得组网码或 -admin-code 取得桌面管理码")
+	h.AttachRelay(&s)
+	fmt.Fprintln(os.Stderr, "X-Net Hub", *listen, "· 请在私有终端使用相同参数追加 -admin-code 取得管理码")
 	return s.ListenAndServeTLS("", "")
 }

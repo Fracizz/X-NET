@@ -115,8 +115,11 @@ type Hub struct {
 	clients     [2]*client
 	path, admin string
 	tokens      [2]string
-	group       string
+	invitations []invitationRecord
 	members     []registration
+	seen        map[[32]byte]int64
+	flushSeen   int64
+	disconnect  func([32]byte)
 	// Codes is the immutable startup snapshot for the local -codes command.
 	// Live credentials are held separately under mu and may be rotated.
 	Codes [2]Invite
@@ -152,12 +155,13 @@ func (c *client) writeFrom(source *client, t int, b []byte) error {
 }
 
 type config struct {
-	Key, Cert []byte
-	Tokens    [2]string
-	Admin     string
-	Group     string
-	Members   []registration `json:",omitempty"`
-	Overlay   netip.Prefix
+	Key, Cert   []byte
+	Tokens      [2]string
+	Admin       string
+	Group       string             `json:",omitempty"` // Read only for migration from permanent invitations.
+	Invitations []invitationRecord `json:",omitempty"`
+	Members     []registration     `json:",omitempty"`
+	Overlay     netip.Prefix
 }
 
 func Load(path, host string) (*Hub, error) {
@@ -226,10 +230,12 @@ func LoadNetwork(path, host, overlay string) (*Hub, error) {
 	if err != nil || !ed25519.PrivateKey(cfg.Key).Public().(ed25519.PublicKey).Equal(cert.PublicKey) {
 		return nil, errors.New("Hub 证书与身份文件不匹配")
 	}
-	migrate := cfg.Admin == "" || cfg.Group == ""
-	if cfg.Group == "" {
-		cfg.Group = newSecret()
+	// Never promote an old shared credential to an administrative one.
+	if cfg.Group != "" && (cfg.Group == cfg.Admin || cfg.Group == cfg.Tokens[0] || cfg.Group == cfg.Tokens[1]) {
+		return nil, errors.New("旧组网密钥与其他凭据冲突")
 	}
+	migrate := cfg.Admin == "" || cfg.Group != ""
+	cfg.Group = ""
 	if err := validateGroup(cfg); err != nil {
 		return nil, err
 	}
@@ -240,7 +246,7 @@ func LoadNetwork(path, host, overlay string) (*Hub, error) {
 		return nil, errors.New("Hub 管理密钥无效")
 	}
 	h := &Hub{
-		path: path, admin: cfg.Admin, tokens: cfg.Tokens, group: cfg.Group, members: cfg.Members,
+		path: path, admin: cfg.Admin, tokens: cfg.Tokens, invitations: cfg.Invitations, members: cfg.Members,
 		TLS: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{{Certificate: [][]byte{cfg.Cert}, PrivateKey: ed25519.PrivateKey(cfg.Key)}},

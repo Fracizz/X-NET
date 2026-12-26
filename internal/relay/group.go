@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,7 +22,7 @@ import (
 	"x-net/internal/meshrelay"
 )
 
-const GroupPrefix = "xnh1."
+const GroupPrefix = "xni1."
 const groupPath = "/v1/group"
 const maxMembers = 17 // Each device can have up to 16 peers.
 
@@ -29,18 +30,21 @@ type Member struct {
 	Name    string
 	Key     [32]byte
 	Address netip.Addr
+	Admin   bool `json:",omitempty"`
 }
 
 type registration struct {
 	Member
 	TokenHash [32]byte
+	LastSeen  int64 `json:",omitempty"`
 }
 
 type groupRequest struct {
-	Key    [32]byte
-	Name   string
-	Invite string
-	Leave  bool
+	Key       [32]byte
+	Name      string
+	Invite    string
+	AdminCode string `json:",omitempty"`
+	Leave     bool
 }
 
 func validMember(key [32]byte, name string) bool {
@@ -65,8 +69,13 @@ func groupAddress(i int) netip.Addr { return netip.AddrFrom4([4]byte{10, 89, 0, 
 
 func validateGroup(c config) error {
 	bad := errors.New("Hub 组网配置无效")
-	if !validSecret(c.Group) || c.Group == c.Admin || slices.Contains(c.Tokens[:], c.Group) || len(c.Members) > maxMembers {
+	if len(c.Invitations) > maxInvitations || len(c.Members) > maxMembers {
 		return bad
+	}
+	for i, v := range c.Invitations {
+		if !validID(v.ID, 16) || v.Remaining < 1 || v.Remaining >= maxMembers || v.Hash == [32]byte{} || slices.ContainsFunc(c.Invitations[:i], func(old invitationRecord) bool { return old.ID == v.ID || old.Hash == v.Hash }) {
+			return bad
+		}
 	}
 	for i, m := range c.Members {
 		if !validMember(m.Key, m.Name) || m.TokenHash == [32]byte{} || m.Address.Compare(groupAddress(0)) < 0 || m.Address.Compare(groupAddress(maxMembers-1)) > 0 {
@@ -81,13 +90,23 @@ func validateGroup(c config) error {
 	return nil
 }
 
-func (h *Hub) GroupCode() string {
-	b, _ := json.Marshal(credential{h.Codes[0].Host, h.Codes[0].Pin, h.group})
-	return GroupPrefix + enc.EncodeToString(b)
+var ErrDeviceRemoved = errors.New("设备已被移除或凭据失效，请在本地忘记网络后重新加入")
+
+func (m Member) RemoveAction() string { return "remove-" + hex.EncodeToString(m.Key[:]) }
+
+func (h *Hub) AttachRelay(server *http.Server) {
+	h.disconnect = meshrelay.Attach(server, h.AllowRelay)
 }
 
 func parseGroup(code string) (credential, error) {
-	raw, ok := strings.CutPrefix(strings.TrimSpace(code), GroupPrefix)
+	code = strings.TrimSpace(code)
+	if IsAdminCode(code) {
+		return parseAdmin(code)
+	}
+	if strings.HasPrefix(code, "xnh1.") {
+		return credential{}, errors.New("永久组网码已停用，请向管理员索取组网邀请码")
+	}
+	raw, ok := strings.CutPrefix(code, GroupPrefix)
 	if ok && len(raw) <= 1600 {
 		var c credential
 		b, e := enc.DecodeString(raw)
@@ -95,7 +114,7 @@ func parseGroup(code string) (credential, error) {
 			return c, nil
 		}
 	}
-	return credential{}, errors.New("请粘贴完整的 xnh1. Hub 组网码")
+	return credential{}, errors.New("请粘贴完整的 xni1. 组网邀请码或 xna1. 管理码")
 }
 
 // DeviceCode is local to one device. A member never needs to save the invite.
@@ -145,11 +164,18 @@ func (h *Hub) groupHTTP(w http.ResponseWriter, r *http.Request) {
 	hash := sha256.Sum256(token)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	now := time.Now().Unix()
+	invites := activeInvitations(h.invitations, h.members, now)
+	admin := req.AdminCode != ""
+	if admin && (req.Invite != "" || req.Leave || !hmac.Equal([]byte(req.AdminCode), []byte(h.admin))) {
+		deny()
+		return
+	}
 	next := slices.Clone(h.members)
 	i := slices.IndexFunc(next, func(m registration) bool { return m.Key == req.Key })
 	switch {
 	case i < 0:
-		if req.Leave || !hmac.Equal([]byte(req.Invite), []byte(h.group)) || !validMember(req.Key, req.Name) {
+		if req.Leave || !validMember(req.Key, req.Name) || (!admin && !consumeInvitation(invites, req.Invite)) {
 			deny()
 			return
 		}
@@ -161,10 +187,12 @@ func (h *Hub) groupHTTP(w http.ResponseWriter, r *http.Request) {
 		for slices.ContainsFunc(next, func(m registration) bool { return m.Address == addr }) {
 			addr = addr.Next()
 		}
-		next = append(next, registration{Member{req.Name, req.Key, addr}, hash})
+		next = append(next, registration{Member: Member{Name: req.Name, Key: req.Key, Address: addr, Admin: admin}, TokenHash: hash, LastSeen: now})
 	case !hmac.Equal(hash[:], next[i].TokenHash[:]):
 		deny()
 		return
+	case admin:
+		next[i].Admin = true
 	case req.Leave:
 		next = slices.Delete(next, i, i+1)
 	case req.Name != "" && req.Name != next[i].Name:
@@ -174,15 +202,35 @@ func (h *Hub) groupHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		next[i].Name = req.Name
 	}
-	if !slices.Equal(h.members, next) {
-		if err := h.persist(func(c *config) { c.Members = next }); err != nil {
+	// Batch timestamp-only writes, retain exact observations for live administration.
+	if h.seen == nil {
+		h.seen = make(map[[32]byte]int64)
+	}
+	if !req.Leave && i >= 0 {
+		h.seen[req.Key] = now
+	}
+	if !slices.Equal(h.members, next) || now-h.flushSeen >= 60 {
+		for j, m := range next {
+			next[j].LastSeen = max(m.LastSeen, h.seen[m.Key])
+		}
+		if err := h.saveGroup(next, activeInvitations(invites, next, now), h.admin); err != nil {
 			http.Error(w, "save failed", 500)
 			return
 		}
-		h.members = next
+		h.flushSeen = now
+		if req.Leave {
+			h.revoke(req.Key)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(h.roster())
+}
+
+func (h *Hub) revoke(key [32]byte) {
+	delete(h.seen, key)
+	if h.disconnect != nil {
+		h.disconnect(key)
+	}
 }
 
 func SyncGroup(ctx context.Context, device string, key [32]byte, name, invite string, leave bool) ([]Member, error) {
@@ -194,9 +242,13 @@ func SyncGroup(ctx context.Context, device string, key [32]byte, name, invite st
 	if invite != "" {
 		c, e := parseGroup(invite)
 		if e != nil || c.Host != host || c.Pin != enc.EncodeToString(pin) {
-			return nil, errors.New("组网码与本机 Hub 不匹配")
+			return nil, errors.New("凭据与本机 Hub 不匹配")
 		}
-		q.Invite = c.Key
+		if IsAdminCode(invite) {
+			q.AdminCode = c.Key
+		} else {
+			q.Invite = c.Key
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
@@ -217,7 +269,10 @@ func SyncGroup(ctx context.Context, device string, key [32]byte, name, invite st
 	case http.StatusConflict:
 		return nil, errors.New("该 Hub 的 17 个设备位置已满")
 	case http.StatusForbidden:
-		return nil, errors.New("组网凭据无效，请核对组网码和 Hub 版本")
+		if invite == "" {
+			return nil, ErrDeviceRemoved
+		}
+		return nil, errors.New("管理码无效或邀请已过期、撤销、用完，请核对凭据和 Hub 版本")
 	default:
 		return nil, errors.New("Hub 暂时无法更新设备列表")
 	}
@@ -226,6 +281,9 @@ func SyncGroup(ctx context.Context, device string, key [32]byte, name, invite st
 	if err != nil || len(b) > 16384 || json.Unmarshal(b, &members) != nil || len(members) > maxMembers {
 		return nil, errors.New("Hub 设备列表无效")
 	}
+	if IsAdminCode(invite) && !slices.ContainsFunc(members, func(m Member) bool { return m.Key == key && m.Admin }) {
+		return nil, errors.New("Hub 未授予管理权限，请升级 Hub")
+	}
 	return members, nil
 }
 
@@ -233,3 +291,5 @@ func ValidGroupCode(code string) bool {
 	_, err := parseGroup(code)
 	return err == nil
 }
+
+func IsAdminCode(code string) bool { return strings.HasPrefix(strings.TrimSpace(code), adminPrefix) }

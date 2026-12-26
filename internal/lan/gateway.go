@@ -33,7 +33,7 @@ type dialFunc func(context.Context, string, string) (net.Conn, error)
 
 type Gateway struct {
 	peer    netip.Addr
-	shared  []netip.Prefix
+	grants  map[netip.Prefix]grant
 	dial    dialFunc
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -69,7 +69,7 @@ func privateSubnet(p netip.Prefix) bool {
 }
 
 // New grants only the specified peer access to the supplied private subnets.
-// Changes to authorization require closing the old gateway first.
+// UpdateShares preserves flows for unchanged grants.
 // reply must return promptly and must not close the gateway synchronously.
 func New(peer netip.Addr, shared []netip.Prefix, reply func([]byte)) (*Gateway, error) {
 	d := &net.Dialer{Timeout: 8 * time.Second}
@@ -104,7 +104,8 @@ func newGateway(peer netip.Addr, shared []netip.Prefix, reply func([]byte), dial
 	}
 	s.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: 1})
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &Gateway{peer: peer, shared: slices.Clone(shared), dial: dial, reply: reply, ping: systemEcho, ctx: ctx, cancel: cancel, s: s, link: link, packets: make(chan []byte, 256)}
+	g := &Gateway{peer: peer, dial: dial, reply: reply, ping: systemEcho, ctx: ctx, cancel: cancel, s: s, link: link, packets: make(chan []byte, 256)}
+	_ = g.UpdateShares(shared)
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s, 0, 64, g.tcp).HandlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(s, g.udp).HandlePacket)
 	g.loops.Go(func() {
@@ -134,8 +135,55 @@ func newGateway(peer netip.Addr, shared []netip.Prefix, reply func([]byte), dial
 	return g, nil
 }
 
+type grant struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// Each prefix owns its dials, streams and echo workers. A revoked grant
+// cannot be revived by adding the same network again.
+func (g *Gateway) UpdateShares(shared []netip.Prefix) error {
+	for _, p := range shared {
+		if !privateSubnet(p) {
+			return fmt.Errorf("无效共享网段 %v", p)
+		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ctx.Err() != nil {
+		return context.Canceled
+	}
+	if g.grants == nil {
+		g.grants = make(map[netip.Prefix]grant)
+	}
+	for p, v := range g.grants {
+		if !slices.Contains(shared, p) {
+			v.cancel()
+			delete(g.grants, p)
+		}
+	}
+	for _, p := range shared {
+		if _, ok := g.grants[p]; !ok {
+			ctx, cancel := context.WithCancel(g.ctx)
+			g.grants[p] = grant{ctx, cancel}
+		}
+	}
+	return nil
+}
+
+func (g *Gateway) lookup(dst netip.Addr) (netip.Prefix, context.Context) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for p, v := range g.grants {
+		if p.Contains(dst) {
+			return p, v.ctx
+		}
+	}
+	return netip.Prefix{}, nil
+}
 func (g *Gateway) allowed(src, dst netip.Addr) bool {
-	return src == g.peer && dst != src && slices.ContainsFunc(g.shared, func(p netip.Prefix) bool { return p.Contains(dst) })
+	_, ctx := g.lookup(dst)
+	return src == g.peer && dst != src && ctx != nil
 }
 
 // Echo workers and the TCP/UDP stack share a serial reply callback.
@@ -171,19 +219,20 @@ func (g *Gateway) In(packet []byte) {
 }
 
 // Recheck the parsed flow tuple at the point of admission and bound socket use.
-func (g *Gateway) admit(id stack.TransportEndpointID) (string, bool) {
+func (g *Gateway) admit(id stack.TransportEndpointID) (string, context.Context) {
 	dst := netip.AddrFrom4(id.LocalAddress.As4())
-	if id.LocalPort == 0 || !g.allowed(netip.AddrFrom4(id.RemoteAddress.As4()), dst) {
-		return "", false
+	_, ctx := g.lookup(dst)
+	if id.LocalPort == 0 || ctx == nil || netip.AddrFrom4(id.RemoteAddress.As4()) != g.peer || dst == g.peer {
+		return "", nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.ctx.Err() != nil || g.active >= maxFlows {
-		return "", false
+	if ctx.Err() != nil || g.active >= maxFlows {
+		return "", nil
 	}
 	g.active++
 	g.flows.Add(1)
-	return netip.AddrPortFrom(dst, id.LocalPort).String(), true
+	return netip.AddrPortFrom(dst, id.LocalPort).String(), ctx
 }
 
 func (g *Gateway) done() {
@@ -194,14 +243,14 @@ func (g *Gateway) done() {
 }
 
 func (g *Gateway) tcp(r *tcp.ForwarderRequest) {
-	addr, ok := g.admit(r.ID())
-	if !ok {
+	addr, ctx := g.admit(r.ID())
+	if ctx == nil {
 		r.Complete(true)
 		return
 	}
 	defer g.done()
 	// A refused destination must not appear as an established connection.
-	out, err := g.dial(g.ctx, "tcp4", addr)
+	out, err := g.dial(ctx, "tcp4", addr)
 	if err != nil {
 		r.Complete(true)
 		return
@@ -215,7 +264,7 @@ func (g *Gateway) tcp(r *tcp.ForwarderRequest) {
 	}
 	in := gonet.NewTCPConn(&wq, ep)
 	defer in.Close()
-	stop := context.AfterFunc(g.ctx, func() { out.Close(); in.Close() })
+	stop := context.AfterFunc(ctx, func() { out.Close(); in.Close() })
 	defer stop()
 	var both sync.WaitGroup
 	pump := func(dst, src net.Conn) {
@@ -233,8 +282,8 @@ func (g *Gateway) tcp(r *tcp.ForwarderRequest) {
 }
 
 func (g *Gateway) udp(r *udp.ForwarderRequest) {
-	addr, ok := g.admit(r.ID())
-	if !ok {
+	addr, ctx := g.admit(r.ID())
+	if ctx == nil {
 		return
 	}
 	// Register synchronously so following datagrams find this same flow.
@@ -248,13 +297,13 @@ func (g *Gateway) udp(r *udp.ForwarderRequest) {
 	go func() {
 		defer g.done()
 		defer in.Close()
-		out, err := g.dial(g.ctx, "udp4", addr)
+		out, err := g.dial(ctx, "udp4", addr)
 		if err != nil {
 			return
 		}
 		defer out.Close()
 		closeBoth := func() { out.Close(); in.Close() }
-		stop := context.AfterFunc(g.ctx, closeBoth)
+		stop := context.AfterFunc(ctx, closeBoth)
 		defer stop()
 		expire := func() {
 			deadline := time.Now().Add(60 * time.Second)

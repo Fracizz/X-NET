@@ -42,7 +42,11 @@ func runIP(tool string, args ...string) ([]byte, error) {
 }
 
 func parseRoutes(data []byte) ([]netip.Prefix, error) {
+	return parseExternal(data, "")
+}
+func parseExternal(data []byte, exclude string) ([]netip.Prefix, error) {
 	var rows []struct {
+		Dev     string `json:"dev"`
 		Dst     string `json:"dst"`
 		Gateway string `json:"gateway"`
 	}
@@ -51,6 +55,9 @@ func parseRoutes(data []byte) ([]netip.Prefix, error) {
 	}
 	var existing []netip.Prefix
 	for _, r := range rows {
+		if exclude != "" && r.Dev == exclude {
+			continue
+		}
 		if via, err := netip.ParseAddr(r.Gateway); err == nil && via.Is4() {
 			existing = append(existing, netip.PrefixFrom(via, 32))
 		}
@@ -141,5 +148,26 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 		}
 	}
 	ready = true
-	return &Adapter{dev: dev, local: local, routes: slices.Clone(routes)}, nil
+	a := &Adapter{dev: dev, local: local, routes: slices.Clone(routes)}
+	if mesh {
+		a.table = func() ([]netip.Prefix, error) {
+			raw, e := runIP(tool, "-j", "-4", "route", "show", "table", "all")
+			if e != nil {
+				return nil, e
+			}
+			return parseExternal(raw, name)
+		}
+		a.change = func(p netip.Prefix, add bool) error {
+			op := "del"
+			if add {
+				op = "add"
+			}
+			_, e := runIP(tool, "-4", "route", op, p.String(), "dev", name, "src", local.String())
+			if !add && e != nil && strings.Contains(e.Error(), "No such process") {
+				return nil
+			}
+			return e
+		}
+	}
+	return a, nil
 }

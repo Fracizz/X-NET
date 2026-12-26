@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 )
 
@@ -39,7 +40,7 @@ func validate(local netip.Addr, routes, existing []netip.Prefix) error {
 type MeshConflicts []netip.Prefix
 
 func (c MeshConflicts) Error() string {
-	return fmt.Sprintf("已跳过与本机路由冲突的网段 %v。冲突解除后请重新启动多设备网络。", []netip.Prefix(c))
+	return fmt.Sprintf("已跳过与本机路由冲突的网段 %v。将自动重试。", []netip.Prefix(c))
 }
 
 // blocks reports whether an existing route prevents installing p. The OS always
@@ -116,12 +117,15 @@ type device interface {
 }
 
 type Adapter struct {
-	dev     device
-	local   netip.Addr
-	routes  []netip.Prefix
-	release func()
-	mu      sync.Mutex
-	closed  bool
+	dev      device
+	local    netip.Addr
+	routes   []netip.Prefix
+	routesMu sync.RWMutex
+	table    func() ([]netip.Prefix, error)
+	change   func(netip.Prefix, bool) error
+	release  func()
+	mu       sync.Mutex
+	closed   bool
 }
 
 // Open creates a temporary interface. routes starts with the peer /32, then
@@ -172,6 +176,8 @@ func (a *Adapter) accept(b []byte, localOff, remoteOff int) bool {
 		return false
 	}
 	remote := netip.AddrFrom4([4]byte(b[remoteOff:]))
+	a.routesMu.RLock()
+	defer a.routesMu.RUnlock()
 	for _, r := range a.routes {
 		if r.Contains(remote) {
 			return true
@@ -210,4 +216,50 @@ func (a *Adapter) Close() {
 		a.release()
 	}
 	_ = a.dev.Close()
+}
+
+// UpdateMesh changes optional LAN routes in place. Keep a record of failed
+// deletions for retry, but never report a withdrawn prefix as active.
+func (a *Adapter) UpdateMesh(want []netip.Prefix) ([]netip.Prefix, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.table == nil || a.change == nil {
+		return nil, errors.New("虚拟网卡未就绪")
+	}
+	existing, err := a.table()
+	var conflicts MeshConflicts
+	if err == nil {
+		err = validateMode(a.local, append([]netip.Prefix{a.routes[0]}, want...), existing, true)
+	}
+	if err != nil && !errors.As(err, &conflicts) {
+		// No additions without a fresh table. Always process withdrawals.
+		want = slices.DeleteFunc(slices.Clone(want), func(p netip.Prefix) bool { return !slices.Contains(a.routes, p) })
+	}
+	keep := []netip.Prefix{a.routes[0]}
+	var active []netip.Prefix
+	for _, p := range a.routes[1:] {
+		if slices.Contains(want, p) && !slices.Contains(conflicts, p) {
+			active = append(active, p)
+		} else if e := a.change(p, false); e != nil {
+			err = errors.Join(err, fmt.Errorf("撤下路由 %v 失败：%w", p, e))
+		} else {
+			continue
+		}
+		keep = append(keep, p)
+	}
+	for _, p := range want {
+		if slices.Contains(keep, p) || slices.Contains(conflicts, p) {
+			continue
+		}
+		if e := a.change(p, true); e != nil {
+			err = errors.Join(err, fmt.Errorf("添加路由 %v 失败：%w", p, e))
+			continue
+		}
+		keep = append(keep, p)
+		active = append(active, p)
+	}
+	a.routesMu.Lock()
+	a.routes = keep
+	a.routesMu.Unlock()
+	return active, err
 }

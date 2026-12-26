@@ -16,8 +16,14 @@ type ProbeResult struct {
 }
 
 func (d *Desk) testService(args []string) (ProbeResult, error) {
+	return testService(args, d.Status(), nil)
+}
+func testMeshService(m MeshView, args []string) (ProbeResult, error) {
+	return testService(args, State{}, &m)
+}
+func testService(args []string, s State, m *MeshView) (ProbeResult, error) {
 	var r ProbeResult
-	if len(args) != 3 {
+	if len(args) != 3 && !(m != nil && len(args) == 6) {
 		return r, errors.New("用法：x-net probe IPv4 TCP端口")
 	}
 	ip, e := netip.ParseAddr(args[1])
@@ -25,7 +31,30 @@ func (d *Desk) testService(args []string) (ProbeResult, error) {
 	if e != nil || !ip.Is4() || !ip.IsPrivate() || err != nil || port == 0 {
 		return r, errors.New("请指定单个私网 IPv4 地址与 1–65535 的 TCP 端口")
 	}
-	s := d.Status()
+	if m != nil {
+		s.Address = m.Address
+		if m.VirtualReady {
+			s.VirtualReady = true
+			s.Phase = "online"
+		}
+		for _, peer := range m.Peers {
+			if len(args) == 6 && peer.Fingerprint != args[3] {
+				continue
+			}
+			if len(args) == 3 || args[4] == "local" {
+				s.Shared = append(s.Shared, peer.Shared...)
+			}
+			if peer.Online && (len(args) == 3 || args[4] == "tunnel") {
+				s.Active = append(s.Active, peer.Active...)
+			}
+		}
+		if len(args) == 6 {
+			prefix, e := netip.ParsePrefix(args[5])
+			if e != nil || !prefix.Contains(ip) || (!slices.Contains(s.Active, prefix) && !slices.Contains(s.Shared, prefix)) {
+				return r, errors.New("目标不在所选网段内，或设备授权已变化")
+			}
+		}
+	}
 	contains := func(p Prefix) bool { return p.Contains(ip) }
 	dialer := net.Dialer{Timeout: 4 * time.Second}
 	switch {

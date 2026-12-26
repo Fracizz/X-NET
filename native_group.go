@@ -14,9 +14,9 @@ func (s *desktopUI) joinGroup(value string) {
 	code := strings.TrimSpace(value)
 	s.groupError = ""
 	if !relay.ValidGroupCode(code) {
-		s.groupError = "请粘贴以 xnh1. 开头的完整组网码。"
-		if strings.HasPrefix(code, "xna1.") {
-			s.groupError = "这是管理码，请到「Hub 管理」获取组网码。"
+		s.groupError = "请粘贴完整的组网邀请码或 Hub 管理码。"
+		if strings.HasPrefix(code, "xnh1.") {
+			s.groupError = "永久组网码已停用，请向管理员索取新邀请。"
 		}
 		if strings.HasPrefix(code, "xn1.") || strings.HasPrefix(code, "qn1.") {
 			s.groupError = "这是双端邀请码，请在「概览」选择「输入邀请码」。"
@@ -33,12 +33,12 @@ func (s *desktopUI) groupJoinCard(c *ui.Context) {
 			tile(c, iconHub, 44, c.Theme().Accent)
 			group(c, func() {
 				ui.Text(c, "加入 Hub 网络").FontSize(18).FontWeight(650)
-				muted(c, "所有设备粘贴同一份组网码，自动加入并记住网络。")
+				muted(c, "邀请码加入为成员，管理码加入为管理员。")
 			})
-			s.btn(c, "to-hub", "获取组网码", "quiet", func() { s.goPage("hub") })
+			s.btn(c, "to-hub", "管理 Hub", "quiet", func() { s.goPage("hub") })
 		})
 		row(c, func() {
-			input := ui.TextInput(c.Key("group-input"), &s.groupInput).Label("Hub 组网码").Placeholder("在此粘贴 xnh1. 开头的组网码").Password().Grow(1).MinWidth(0).Height(38).Disabled(s.busy)
+			input := ui.TextInput(c.Key("group-input"), &s.groupInput).Label("组网邀请码或管理码").Placeholder("粘贴邀请码 xni1. 或管理码 xna1.").Password().Grow(1).MinWidth(0).Height(38).Disabled(s.busy)
 			if input.Changed() || input.Submitted() {
 				if s.groupInput == "" {
 					s.groupError = ""
@@ -62,10 +62,16 @@ func (s *desktopUI) groupJoinCard(c *ui.Context) {
 }
 
 func (s *desktopUI) groupActions(c *ui.Context, m *MeshView) {
+	if m.Admin {
+		s.btn(c, "device-invite", "邀请设备", "primary", func() { s.inviteDevice(true, "") })
+	}
 	if !m.Running {
 		s.btn(c, "group-start", "启动网络", "primary", func() { s.meshApply("已启动 Hub 网络", "up") })
 	}
 	s.more(c, "group-more", "更多网络操作", func(menu *ui.Menu) {
+		if !m.Admin && menu.Item("导入管理码").Chosen() {
+			s.upgradeAdmin()
+		}
 		if menu.Item("查看本机指纹").Chosen() {
 			s.reveal("本机公钥指纹", m.Name+" · "+m.Address, m.Fingerprint)
 		}
@@ -73,8 +79,11 @@ func (s *desktopUI) groupActions(c *ui.Context, m *MeshView) {
 			s.ask("停止 Hub 网络？", "保留本机身份和授权，取消随客户端启动。", "停止网络", true, nil, func([]string) { s.meshApply("已停止 Hub 网络", "down") })
 		}
 		menu.Separator()
+		if menu.Item("仅在本地忘记网络").Danger().Chosen() {
+			s.ask("仅在本地忘记网络？", "删除本机身份和授权，不通知 Hub。原设备仍占用名额，请让管理员移除。Hub 可访问时建议使用「退出网络」。", "忘记网络", true, nil, func([]string) { s.meshApply("已在本地忘记网络", "forget") })
+		}
 		if menu.Item("退出网络").Danger().Chosen() {
-			s.ask("退出 Hub 网络？", "将注销本机、释放虚拟 IP 并删除本机在此网络的授权。再次加入需要组网码。", "退出网络", true, nil, func([]string) { s.meshApply("已退出 Hub 网络", "leave") })
+			s.ask("退出 Hub 网络？", "将注销本机、释放虚拟 IP 并删除本机在此网络的授权。再次加入需要新邀请或管理码。", "退出网络", true, nil, func([]string) { s.meshApply("已退出 Hub 网络", "leave") })
 		}
 	})
 }
@@ -86,7 +95,11 @@ func (s *desktopUI) groupLocal(c *ui.Context, m *MeshView) {
 			group(c, func() {
 				row(c, func() {
 					ui.Text(c, m.Name).FontSize(16).FontWeight(650).SingleLine().Shrink(1).MinWidth(0).Tooltip(m.Name)
-					muted(c, "本机")
+					if m.Admin {
+						muted(c, "本机 · 管理员")
+					} else {
+						muted(c, "本机 · 成员")
+					}
 				})
 				s.address(c, "group-ip", m.Address)
 			})

@@ -12,9 +12,9 @@ Windows 可在安装目录中运行 `.\x-net.exe`，Linux 使用 `./x-net`。下
 ## 多设备模式
 
 - 用 `x-net mesh status` 查看 VirtualReady、Problem、Relays 和 Peers。按明确指定的虚拟 Address 和指纹定位设备，确认 Online 与 Path。只在授权范围内用 `x-net ping IP` 验证在线设备。
-- 使用共用 Hub 配置时，按授权运行 `x-net mesh join -`，从标准输入读取一行私密的 xnh1. 组网码。不要把组网码放在命令参数、日志或聊天中。Managed 为 true 时，成员由 Hub 自动同步，按授权用 `x-net mesh rename NAME` 修改本机名称。退出并清除身份和授权用 `x-net mesh leave`。
+- 使用 Hub 时，按授权运行 `x-net mesh join -`，从标准输入读取一行 xni1. 邀请码，或在获准取得管理权限时读取 xna1. 管理码。管理员可用 `x-net mesh invite` 生成默认 5 分钟单次邀请，设备加入后长期有效。用 `x-net mesh invitations` 查看剩余次数，按授权用 `x-net mesh revoke ID` 撤销。不要把邀请码或管理码放在命令参数、日志或聊天中。Managed 为 true 时，成员由 Hub 自动同步，按授权用 `x-net mesh rename NAME` 修改本机名称。退出并清除身份和授权用 `x-net mesh leave`。
 - 手动模式按授权运行 `x-net mesh init NAME 10.89.0.N`、`x-net mesh card`、`x-net mesh add -`、`x-net mesh relay add -`、`x-net mesh up`。设备卡与私密中继码均从标准输入导入。对方身份应独立核对。不得在日志和聊天中输出中继码、令牌或私钥。
-- `x-net mesh share PEER_IP CIDR` 只授权该设备，接收方在 Offered 核实后用 `x-net mesh accept PEER_IP CIDR` 接入，再核对 Active。撤销用 unshare 或 drop。手动模式移除用 `x-net mesh remove PEER_IP`。配置变更可导致重连，down 会取消自动启动并保留已保存授权。
+- `x-net mesh share PEER_IP CIDR` 只授权该设备，接收方在 Offered 核实后用 `x-net mesh accept PEER_IP CIDR` 接入，再核对 Active。撤销用 unshare 或 drop。手动模式移除用 `x-net mesh remove PEER_IP`。成员与授权可在线更新，修改中继会重连。用 RouteProblems 定位未接入原因。down 会取消自动启动并保留已保存授权。
 - 网络在线不代表已授权执行任务。获准进行 Agent CLI X 配对时用 `x-net ai pair-mesh IP NAME sha256:完整指纹 [端口]`。对方的 Agent CLI X 指纹与组网公钥指纹独立，令牌走标准输入。任务和文件命令见下文。
 
 ## 双端模式

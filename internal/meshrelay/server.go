@@ -18,6 +18,7 @@ import (
 )
 
 type destination struct {
+	conn   *tls.Conn
 	q      queue
 	budget bandwidth
 }
@@ -45,7 +46,7 @@ func (s *server) handle(ctx context.Context, raw net.Conn) {
 
 // Attach multiplexes the existing encrypted packet relay with the Hub's HTTPS
 // service. Each member has its own credential bound to its WireGuard public key.
-func Attach(h *http.Server, allow func([32]byte, []byte) bool) {
+func Attach(h *http.Server, allow func([32]byte, []byte) bool) func([32]byte) {
 	s := server{peers: make(map[key]*destination)}
 	h.TLSConfig = h.TLSConfig.Clone()
 	h.TLSConfig.NextProtos = []string{"http/1.1", protocol}
@@ -56,6 +57,15 @@ func Attach(h *http.Server, allow func([32]byte, []byte) bool) {
 				s.route(context.Background(), c, allow)
 			}
 		},
+	}
+	return func(k [32]byte) {
+		s.mu.Lock()
+		dst := s.peers[k]
+		delete(s.peers, k)
+		s.mu.Unlock()
+		if dst != nil {
+			dst.conn.NetConn().Close()
+		}
 	}
 }
 
@@ -68,7 +78,7 @@ func (s *server) route(ctx context.Context, conn *tls.Conn, allow func(key, []by
 	if self == (key{}) {
 		return
 	}
-	dest := &destination{make(queue, queueDepth), newBandwidth()}
+	dest := &destination{conn, make(queue, queueDepth), newBandwidth()}
 	s.mu.Lock()
 	if s.peers[self] != nil {
 		s.mu.Unlock()
@@ -78,10 +88,13 @@ func (s *server) route(ctx context.Context, conn *tls.Conn, allow func(key, []by
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		delete(s.peers, self)
+		if s.peers[self] == dest {
+			delete(s.peers, self)
+		}
 		s.mu.Unlock()
 	}()
-	if !writeFrame(conn, []byte{1}) {
+	// Close the race between initial authentication and registration.
+	if !allow(self, hello[:32]) || !writeFrame(conn, []byte{1}) {
 		return
 	}
 	exchange(ctx, conn, dest.q, func(to key, data []byte) {
@@ -90,6 +103,9 @@ func (s *server) route(ctx context.Context, conn *tls.Conn, allow func(key, []by
 		}
 		s.mu.RLock()
 		dst := s.peers[to]
+		if s.peers[self] != dest {
+			dst = nil
+		}
 		s.mu.RUnlock()
 		if dst != nil && dst.budget.allow(len(data)) {
 			dst.q.push(packet{self, data})

@@ -16,13 +16,14 @@ type desktopBackend interface {
 	Status() State
 	Apply([]string) error
 	Mesh([]string) (MeshView, error)
-	Probe(string, string) (ProbeResult, error)
+	Probe(string, string, ...string) (ProbeResult, error)
 	Peers() ([]agent.Peer, error)
 	Preferences() Preferences
 	SetPreferences(bool, bool, bool, bool) error
 	ServiceStatus() (ServiceStatus, error)
 	ServiceAction(string) (ServiceStatus, error)
 	HubLogin(context.Context, string) (relay.Management, error)
+	HubDevice(context.Context, string) (relay.Management, error)
 	HubAction(context.Context, string) (relay.Management, error)
 	HubLogout()
 }
@@ -37,6 +38,7 @@ type desktopUI struct {
 	service                            ServiceStatus
 	hub                                *relay.Management
 	hubProblem                         string
+	deviceHub                          bool
 	busy, compact, polling, hubPolling bool
 	generation                         uint64
 	modal                              *nativeForm
@@ -69,7 +71,16 @@ func (s *desktopUI) read() uiSnapshot {
 	v.service = svc
 	return v
 }
-func (s *desktopUI) install(v uiSnapshot) { s.state, s.prefs, s.service = v.state, v.prefs, v.service }
+func (s *desktopUI) install(v uiSnapshot) {
+	before, after := s.state.Mesh, v.state.Mesh
+	if s.deviceHub && (after == nil || !after.Managed || !after.Admin || before == nil || before.Fingerprint != after.Fingerprint) {
+		s.hub, s.hubProblem, s.deviceHub = nil, "", false
+		if s.page == "hub" && s.modal != nil && s.modal.secret == "" {
+			s.dismiss()
+		}
+	}
+	s.state, s.prefs, s.service = v.state, v.prefs, v.service
+}
 
 // All asynchronous results enter the view on MyGo's UI thread. A slow poll
 // cannot overwrite a newer manual action or restore a logged-out Hub.
@@ -93,8 +104,9 @@ func (s *desktopUI) poll(hub bool) {
 	if hub && !s.hubPolling && s.page == "hub" && s.hub != nil {
 		s.hubPolling = true
 		old := s.hub
+		fetch := s.hubBackend(s.deviceHub)
 		go func() {
-			v, err := s.backend.HubAction(s.ctx, "status")
+			v, err := fetch(s.ctx, "status")
 			s.post(func() {
 				s.hubPolling = false
 				if s.hub != old {
@@ -161,10 +173,12 @@ type inputField struct {
 	Label, Value, Placeholder string
 	Secret                    bool
 	Candidates                []Candidate
+	Choices                   []string
 }
 type nativeForm struct {
 	heading, description, submit, problem, secret string
 	fields                                        []inputField
+	expires                                       int64
 	danger                                        bool
 	onSubmit                                      func([]string)
 }
@@ -192,6 +206,18 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 			f := &m.fields[i]
 			ui.Column(c).Gap(5).Children(func() {
 				body(c, f.Label)
+				if len(f.Choices) > 0 {
+					row(c, func() {
+						for _, value := range f.Choices {
+							kind := ""
+							if value == f.Value {
+								kind = "primary"
+							}
+							s.btn(c, "choice-"+value, value, kind, func() { f.Value = value })
+						}
+					})
+					return
+				}
 				input := ui.TextInput(c.Key(fmt.Sprintf("%d/%d", s.serial, i)), &f.Value).Label(f.Label).Placeholder(f.Placeholder).FillWidth().Disabled(s.busy).Height(36)
 				if f.Secret {
 					input.Password()
@@ -216,6 +242,15 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 				}
 			})
 		}
+		if m.expires > 0 {
+			left := max(int64(0), m.expires-time.Now().Unix())
+			if left == 0 {
+				m.secret = ""
+				m.problem = "邀请已过期，请重新生成。"
+			} else {
+				muted(c, fmt.Sprintf("剩余时间 %02d:%02d", left/60, left%60))
+			}
+		}
 		if m.secret != "" {
 			ui.Text(c, m.secret).Width(450).MaxLines(5).Selectable().Padding(10).Background(c.Theme().Background).Radius(6).FontSize(12)
 		}
@@ -225,6 +260,10 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 		row(c, func() {
 			spacer(c)
 			label := "取消"
+			if m.expires > 0 && m.secret == "" {
+				s.btn(c, "close-expired", "关闭", "", s.dismiss)
+				return
+			}
 			if m.secret != "" {
 				label = "关闭"
 			}

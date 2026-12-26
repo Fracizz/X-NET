@@ -168,3 +168,28 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal("gateway did not close outbound TCP socket")
 	}
 }
+
+func TestHotGrantCancellation(t *testing.T) {
+	first := netip.MustParsePrefix("192.168.9.0/24")
+	second := netip.MustParsePrefix("192.168.10.0/24")
+	g, err := New(peer, []netip.Prefix{first, second}, func([]byte) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	_, removed := g.lookup(first.Addr().Next())
+	_, kept := g.lookup(second.Addr().Next())
+	if err = g.UpdateShares([]netip.Prefix{second}); err != nil {
+		t.Fatal(err)
+	}
+	if removed.Err() == nil || kept.Err() != nil || g.allowed(peer, target) {
+		t.Fatal("incorrect flow cancellation")
+	}
+	if err = g.UpdateShares([]netip.Prefix{first, second}); err != nil {
+		t.Fatal(err)
+	}
+	_, fresh := g.lookup(target)
+	if fresh == removed || fresh.Err() != nil || kept.Err() != nil {
+		t.Fatal("grant reused a canceled context")
+	}
+}
