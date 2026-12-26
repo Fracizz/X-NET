@@ -3,6 +3,7 @@ package adapter
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -29,8 +30,40 @@ func TestRoutes(t *testing.T) {
 	if err := validate(local, []netip.Prefix{peer, peer}, nil); err == nil {
 		t.Fatal("overlapping routes accepted")
 	}
-	if err := validate(local, []netip.Prefix{peer}, []netip.Prefix{p("10.0.0.0/8")}); err == nil {
-		t.Fatal("virtual range conflict accepted")
+	for _, current := range []string{"10.88.0.0/24", "10.88.0.0/30", "10.88.0.2/32"} {
+		if err := validate(local, []netip.Prefix{peer}, []netip.Prefix{p(current)}); err == nil {
+			t.Fatalf("virtual range conflict with %v accepted", current)
+		}
+	}
+}
+
+// A PC on a 10.0.0.0/8 network, or behind a VPN that splits the default route,
+// must still join the mesh and reach a narrower remote LAN.
+func TestWideRoutes(t *testing.T) {
+	p := netip.MustParsePrefix
+	overlay, lan := p("10.89.0.0/24"), p("192.168.252.0/24")
+	check := func(existing ...string) error {
+		var table []netip.Prefix
+		for _, s := range existing {
+			table = append(table, p(s))
+		}
+		return validateMode(netip.MustParseAddr("10.89.0.1"), []netip.Prefix{overlay, lan}, table, true)
+	}
+	if err := check("0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1", "10.0.0.0/8", "10.89.0.0/16", "192.168.0.0/16", "10.0.0.10/32"); err != nil {
+		t.Fatal(err)
+	}
+	for _, current := range []string{"10.89.0.0/20", "10.89.0.0/24", "10.89.0.7/32"} {
+		var optional MeshConflicts
+		if err := check(current); err == nil || errors.As(err, &optional) {
+			t.Fatalf("overlay conflict with %v: %v", current, err)
+		}
+	}
+	// A real LAN, a narrower route, or a gateway inside the grant.
+	for _, current := range []string{"192.168.248.0/21", "192.168.252.0/24", "192.168.252.128/25", "192.168.252.1/32"} {
+		var optional MeshConflicts
+		if err := check(current); !errors.As(err, &optional) || len(optional) != 1 || optional[0] != lan {
+			t.Fatalf("LAN conflict with %v: %v", current, err)
+		}
 	}
 }
 

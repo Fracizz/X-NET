@@ -14,8 +14,8 @@ import (
 )
 
 func TestParseRoutes(t *testing.T) {
-	out, err := parseRoutes([]byte(`[{"dst":"default"},{"dst":"192.168.2.0/24"},{"type":"local","dst":"192.168.2.4","table":"local"}]`))
-	want := []netip.Prefix{netip.MustParsePrefix("192.168.2.0/24"), netip.MustParsePrefix("192.168.2.4/32")}
+	out, err := parseRoutes([]byte(`[{"dst":"default","gateway":"192.168.2.1"},{"dst":"192.168.2.0/24"},{"type":"local","dst":"192.168.2.4","table":"local"}]`))
+	want := []netip.Prefix{netip.MustParsePrefix("192.168.2.1/32"), netip.MustParsePrefix("192.168.2.0/24"), netip.MustParsePrefix("192.168.2.4/32")}
 	if err != nil || !slices.Equal(out, want) {
 		t.Fatalf("parsed %v: %v", out, err)
 	}

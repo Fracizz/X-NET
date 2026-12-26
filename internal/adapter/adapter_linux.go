@@ -43,13 +43,17 @@ func runIP(tool string, args ...string) ([]byte, error) {
 
 func parseRoutes(data []byte) ([]netip.Prefix, error) {
 	var rows []struct {
-		Dst string `json:"dst"`
+		Dst     string `json:"dst"`
+		Gateway string `json:"gateway"`
 	}
 	if err := json.Unmarshal(data, &rows); err != nil || rows == nil {
 		return nil, errors.New("无法读取 iproute2 的 IPv4 路由列表")
 	}
 	var existing []netip.Prefix
 	for _, r := range rows {
+		if via, err := netip.ParseAddr(r.Gateway); err == nil && via.Is4() {
+			existing = append(existing, netip.PrefixFrom(via, 32))
+		}
 		if r.Dst == "default" {
 			continue
 		}

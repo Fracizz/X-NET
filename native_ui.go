@@ -322,7 +322,7 @@ func (s *desktopUI) view(c *ui.Context) {
 				ui.Text(c, name).SingleLine().Bold()
 				badge(c, status, online)
 			})
-			muted(c, "X-Net   0.6.0")
+			muted(c, "X-Net   "+appVersion)
 		})
 		for _, p := range nativePages {
 			if p.id == s.page {

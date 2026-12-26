@@ -204,6 +204,36 @@ func (s *desktopUI) preferenceCards(c *ui.Context) {
 	})
 	s.serviceCard(c)
 	muted(c, "主动断开双端网络会清除桌面端的入网信息与授权。多设备网络的自动启动请在「多设备组网」中设置。")
+	s.aboutCard(c)
+}
+
+func (s *desktopUI) aboutCard(c *ui.Context) {
+	const project = "https://github.com/Fracizz/X-NET"
+	card(c, func() {
+		row(c, func() {
+			title(c, "关于 X-Net")
+			spacer(c)
+			s.copy(c, "copy-version", "复制版本信息", "X-Net "+appVersion)
+		})
+		muted(c, "把异地设备连成虚拟局域网，按设备授权访问共享网段。")
+		body(c, "桌面版 "+appVersion)
+		line(c)
+		row(c, func() {
+			link := func(key, label, path string) {
+				s.btn(c, key, label, "quiet", func() {
+					c.OpenURLThen(project+path, func(err error) {
+						if err != nil {
+							s.showError(err)
+						}
+					})
+				})
+			}
+			link("project", "项目主页", "")
+			link("docs", "使用文档", "/blob/main/README.md")
+			link("releases", "版本发布", "/releases")
+			link("issues", "反馈问题", "/issues")
+		})
+	})
 }
 
 func (s *desktopUI) savePreferences(p Preferences) {

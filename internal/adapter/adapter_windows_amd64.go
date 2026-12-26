@@ -13,6 +13,33 @@ import (
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
+const removalTimeout = 8 * time.Second
+
+func present() (bool, error) {
+	adapters, err := winipcfg.GetAdaptersAddresses(windows.AF_UNSPEC, winipcfg.GAAFlagIncludeAllInterfaces)
+	if err != nil {
+		return false, fmt.Errorf("读取 Windows 网卡列表失败：%w", err)
+	}
+	return slices.ContainsFunc(adapters, func(a *winipcfg.IPAdapterAddresses) bool {
+		return strings.EqualFold(a.FriendlyName(), name)
+	}), nil
+}
+
+// Windows removes a closed Wintun adapter asynchronously. Every change of
+// grants replaces the adapter, so give the previous one time to disappear
+// before concluding that another X-Net instance owns the name.
+func waitRemoved(timeout time.Duration) error {
+	for deadline := time.Now().Add(timeout); ; time.Sleep(50 * time.Millisecond) {
+		found, err := present()
+		if err != nil || !found {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return errors.New("网卡 X-Net 已存在，请先检查是否另有 X-Net 实例运行")
+		}
+	}
+}
+
 func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) {
 	table, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
 	if err != nil {
@@ -21,6 +48,9 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 	existing := make([]netip.Prefix, 0, len(table))
 	for _, r := range table {
 		existing = append(existing, r.DestinationPrefix.Prefix())
+		if via := r.NextHop.Addr(); via.Is4() && !via.IsUnspecified() {
+			existing = append(existing, netip.PrefixFrom(via, 32))
+		}
 	}
 	if err := validateMode(local, routes, existing, mesh); err != nil {
 		return nil, err
@@ -29,14 +59,8 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return nil, errors.New("请退出并以管理员身份运行 X-Net，再加入网络以创建虚拟网卡")
 	}
-	adapters, err := winipcfg.GetAdaptersAddresses(windows.AF_UNSPEC, winipcfg.GAAFlagIncludeAllInterfaces)
-	if err != nil {
-		return nil, fmt.Errorf("读取 Windows 网卡列表失败：%w", err)
-	}
-	for _, ad := range adapters {
-		if strings.EqualFold(ad.FriendlyName(), name) {
-			return nil, errors.New("网卡 X-Net 已存在，请先检查是否另有 X-Net 实例运行")
-		}
+	if err := waitRemoved(removalTimeout); err != nil {
+		return nil, err
 	}
 	if err := loadWintun(); err != nil {
 		return nil, fmt.Errorf("加载 Wintun 失败：%w", err)

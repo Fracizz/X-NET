@@ -56,6 +56,34 @@ func TestNativeHubSummary(t *testing.T) {
 	}
 }
 
+func TestNativeAbout(t *testing.T) {
+	s := newDesktopUI(t.Context(), nil)
+	s.service.State = "未安装"
+	v := ui.NewTester(s.view, 860, 590)
+	if err := v.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	v.Scroll(600, 350, 0, 1000)
+	nativeShot(t, v, "about")
+	if !v.HasText("关于 X-Net") || !v.HasText("桌面版 "+appVersion) {
+		t.Fatal(v.Texts())
+	}
+	for i, link := range []struct{ label, path string }{
+		{"项目主页", ""}, {"使用文档", "/blob/main/README.md"},
+		{"版本发布", "/releases"}, {"反馈问题", "/issues"},
+	} {
+		if err := v.Click(link.label); err != nil {
+			t.Fatal(err)
+		}
+		if urls := v.OpenedURLs(); len(urls) != i+1 || urls[i] != "https://github.com/Fracizz/X-NET"+link.path {
+			t.Fatalf("%s opened %v", link.label, urls)
+		}
+	}
+	if err := v.Click("复制版本信息"); err != nil || v.Clipboard() != "X-Net "+appVersion {
+		t.Fatalf("copy: %v, got %q", err, v.Clipboard())
+	}
+}
+
 func TestNativePreferenceGuards(t *testing.T) {
 	s := &desktopUI{page: "settings", compact: true, service: ServiceStatus{State: "未安装"}}
 	tt := manageTester(s)

@@ -41,6 +41,18 @@ type MeshConflicts []netip.Prefix
 func (c MeshConflicts) Error() string {
 	return fmt.Sprintf("已跳过与本机路由冲突的网段 %v。冲突解除后请重新启动多设备网络。", []netip.Prefix(c))
 }
+
+// blocks reports whether an existing route prevents installing p. The OS always
+// prefers the longest prefix, so wide aggregates (a corporate 10.0.0.0/8, or the
+// 0.0.0.0/1 halves added by VPN clients) keep serving everything outside p.
+// An equal or narrower route would compete with p. Anything longer than /16 is
+// treated as a real LAN segment whose own hosts must not be shadowed.
+func blocks(current, p netip.Prefix) bool {
+	return current.Bits() > 0 && current.Overlaps(p) && (current.Bits() >= p.Bits() || current.Bits() > 16)
+}
+
+// existing also contains the next hop of every route as a /32, so a tunnel
+// route never captures the gateway that carries the physical connection.
 func validateMode(local netip.Addr, routes, existing []netip.Prefix, mesh bool) error {
 	if !local.Is4() || !local.IsPrivate() {
 		return errors.New("本机虚拟地址必须是 IPv4 私有地址")
@@ -79,10 +91,10 @@ func validateMode(local netip.Addr, routes, existing []netip.Prefix, mesh bool) 
 			}
 		}
 		for _, current := range existing {
-			if current.Bits() > 0 && current.Overlaps(overlay) {
+			if blocks(current, overlay) {
 				return fmt.Errorf("虚拟网段 %v 与本机路由 %v 冲突", overlay, current)
 			}
-			if current.Bits() > 0 && current.Overlaps(p) {
+			if blocks(current, p) {
 				if mesh && i > 0 {
 					conflicts = append(conflicts, p)
 					break

@@ -68,7 +68,8 @@ Windows x64 已内置 Agent CLI X，Linux 需另行安装 agent-cli-x 到 PATH�
 
 - 每台最多 16 个对端，每个对端支持各 32 条共享和接入。手动互信，无自动发现、级联授权或第三台电脑代转其他节点的路由。每台只应导入可信设备卡。已信任设备可连接本机虚拟 IP 上对它开放的服务。
 - 无中继时双方需要可互达的 UDP 地址。初始化会收集本机私网地址，网络变化后手动更新。使用中继时可协商 ICE 直连，公网 UDP 不通可走 TCP。可添加多个共同中继，未直连时会向各个中继发送密文。仅有一台中继且无直连路径时仍依赖该中继。启动客户端前设置 XNET_RELAY_ONLY=1 可以仅使用 TCP 中继。
-- 仅支持明确授权的 IPv4 私网目标。网段转发支持 TCP、UDP 和代理 Ping，无二层广播。相同或重叠的接入网段会拒绝。与现有本地路由冲突的共享网段会跳过，冲突解除后重启网络。虚拟网段自身冲突时无法启动。原 A/B 支持同网段映射和登录前服务，多设备模式暂未提供这两项。
+- 仅支持明确授权的 IPv4 私网目标。网段转发支持 TCP、UDP 和代理 Ping，无二层广播。相同或重叠的接入网段会拒绝。与现有本地路由冲突的共享网段会跳过，冲突解除后重启网络。虚拟网段自身冲突时无法启动。冲突指本机已有相同或更小的网段、包含目标的局域网（前缀长于 /16），或网关位于目标范围内。10.0.0.0/8、192.168.0.0/16 及 VPN 添加的 0.0.0.0/1 等更宽的路由不算冲突，目标网段按最长前缀走隧道，其余流量不变。原 A/B 支持同网段映射和登录前服务，多设备模式暂未提供这两项。
+- 电脑开启 sing-box、Clash 等 TUN 代理时，请为中继 IP 添加直连规则。否则中继流量会绕经代理节点，延迟可能从几十毫秒升到一秒以上。
 - 配置变更会短暂重连。对方撤销或离线后接入路由会撤下，接收方保留的接入意愿在相同授权再次上线时恢复。需要永久取消时执行 drop。路由变化时虚拟网卡可能短暂重建。
 - 默认用户配置目录下的 X-Net 存放身份，可通过 XNET_HOME 指定。Linux 使用私有文件 mesh.json，Windows 使用当前账户的 DPAPI 文件 mesh.dpapi。不要复制到其他设备或提交到代码仓库。
 
@@ -76,4 +77,4 @@ Windows x64 已内置 Agent CLI X，Linux 需另行安装 agent-cli-x 到 PATH�
 
 在服务器私有目录中执行 `./x-net-relay -host relay.example.com:16006 -listen :16006 -data ./relay.json`，替换为实际公网地址。在私有终端以相同参数加 -code 读取中继码。源码含 deploy/x-net-relay.service 模板。原 A/B Hub 和多设备中继各自运行。不要共享 relay.json。如需轮换，使用新身份文件并重新分发中继码。
 
-本地复测可运行 `python3 tests/mesh.py ./dist/x-net` 和 `XNET_TEST_RELAY=1 python3 tests/mesh.py ./dist/x-net`。公网三端测试需 slirp4netns 和专用中继码文件，运行 `XNET_RELAY_TEST_FILE=/私有目录/relay.txt python3 tests/live_mesh.py ./dist/x-net`。三者均需能创建隔离 Linux 网络命名空间与 TUN 的权限。
+本地复测可运行 `python3 tests/mesh.py ./dist/x-net` 和 `XNET_TEST_RELAY=1 python3 tests/mesh.py ./dist/x-net`。`python3 tests/office.py ./dist/x-net` 并行模拟家里访问公司 252 网段的多种路由环境（含 10.0.0.0/8 和 VPN 拆分默认路由），设置 XNET_RELAY_TEST_FILE 可改用已部署的中继。Windows 网卡重建测试需在管理员终端、X-Net 未运行时设置 XNET_TEST_WINTUN=1 后执行 `go test -run TestWintunReplace ./internal/adapter`。公网三端测试需 slirp4netns 和专用中继码文件，运行 `XNET_RELAY_TEST_FILE=/私有目录/relay.txt python3 tests/live_mesh.py ./dist/x-net`。以上 Python 测试均需能创建隔离 Linux 网络命名空间与 TUN 的权限。
