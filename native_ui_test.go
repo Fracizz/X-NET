@@ -36,9 +36,10 @@ func TestNativePages(t *testing.T) {
 		}
 	}
 	nativeShot(t, v, "overview")
-	click("输入邀请码")
-	nativeShot(t, v, "join")
-	click("取消")
+	if !v.HasText("开始多设备组网") || !v.HasText("粘贴并加入") || !v.HasText("手动组网") ||
+		v.HasText("双端网络") || v.HasText("输入邀请码") {
+		t.Fatal(v.Texts())
+	}
 	click("多设备组网")
 	click("创建本机身份")
 	nativeShot(t, v, "init")
@@ -218,6 +219,12 @@ func TestNativeDualStates(t *testing.T) {
 		nativeShot(t, r.v, "dual-"+phase)
 		if !r.v.HasText(want) || r.v.HasText("测试连接") {
 			t.Errorf("%s: %v", phase, r.v.Texts())
+		}
+		if phase == "denied" {
+			r.click("更换邀请码")
+			nativeShot(t, r.v, "join")
+			r.click("取消")
+			r.idle()
 		}
 		// Withdrawing a saved grant stays possible, adding one does not.
 		for label, disabled := range map[string]bool{"接入 192.168.252.0/24": false, "接入 172.16.8.0/24": true} {

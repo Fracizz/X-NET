@@ -165,11 +165,6 @@ func (s *desktopUI) dualPage(c *ui.Context) {
 		return
 	}
 	full := s.page == "network"
-	if s.choosing() && !full {
-		note(c, st.Problem)
-		s.choices(c)
-		return
-	}
 	if full {
 		note(c, st.Problem)
 		if dualIdle(st) {
@@ -210,36 +205,6 @@ func (s *desktopUI) dualPage(c *ui.Context) {
 			dualStats(c, [4]string{"Hub 地址", "虚拟网段", "连接方式", "加密"}, [4]string{cmp.Or(st.Hub, "未配置"), cmp.Or(st.Overlay, "待分配"), dualTransport(st.Path), "WireGuard"})
 		})
 	}
-}
-
-func (s *desktopUI) choices(c *ui.Context) {
-	s.groupJoinCard(c)
-	m := s.state.Mesh
-	card(c, func() {
-		row(c, func() {
-			tile(c, iconMesh, 38, c.Theme().Accent)
-			group(c, func() {
-				title(c, "手动组网")
-				if m != nil && m.Address != "" {
-					muted(c, fmt.Sprintf("本机身份 %s，已添加 %d 台设备", m.Address, len(m.Peers)))
-				} else {
-					muted(c, "没有 Hub 时，可与对方互换设备卡。")
-				}
-			})
-			if m != nil && m.Address != "" {
-				s.btn(c, "mesh-open", "管理设备", "quiet", func() { s.goPage("mesh") })
-				s.btn(c, "mesh-start", "启动网络", "", func() { s.meshApply("已启动多设备网络", "up") })
-			} else {
-				s.btn(c, "mesh-init", "创建本机身份", "", s.meshInit)
-			}
-		})
-		line(c)
-		row(c, func() {
-			tile(c, iconPC, 38, c.Theme().Accent)
-			group(c, func() { title(c, "双端网络"); muted(c, "已有设备 A 或 B 的专属邀请码时使用。") })
-			s.btn(c, "join", "输入邀请码", "", s.dualJoin)
-		})
-	})
 }
 
 func dualStats(c *ui.Context, labels, values [4]string) {

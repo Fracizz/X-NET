@@ -385,23 +385,19 @@ func (s *desktopUI) view(c *ui.Context) {
 			}
 		}
 		summary := ""
-		switch {
-		case s.page == "overview" && m != nil && m.Managed:
-			summary = meshSummary(m)
-		case s.page == "overview" && s.choosing():
-			heading = "开始组网"
-		case m != nil && m.Address != "" && (s.page == "mesh" || running && (s.page == "overview" || s.page == "network")):
-			summary = meshSummary(m)
-		}
 		act, page := s.dualActions, s.dualPage
-		switch s.page {
-		case "hub", "settings":
+		switch {
+		case s.page == "hub" || s.page == "settings":
 			act, page = s.manageActions, s.managePage
-		case "ai":
+		case s.page == "ai":
 			act, page = s.aiActions, s.aiPage
-		default:
-			if s.page == "mesh" || running || (s.page == "overview" && s.choosing() && m != nil && m.Managed) {
-				act, page = s.meshActions, s.meshPage
+		case s.page == "overview" && s.choosing() && (m == nil || !m.Managed):
+			heading = "开始多设备组网"
+			act, page = nil, s.meshJoinPage
+		case s.page == "mesh" || running || (s.page == "overview" && s.choosing()):
+			act, page = s.meshActions, s.meshPage
+			if m != nil && m.Address != "" {
+				summary = meshSummary(m)
 			}
 		}
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
@@ -415,7 +411,9 @@ func (s *desktopUI) view(c *ui.Context) {
 				if s.busy {
 					muted(c, "处理中…")
 				}
-				act(c)
+				if act != nil {
+					act(c)
+				}
 			})
 			ui.Scroll(c.Key("page-"+s.page)).Fill().Padding(0, pad, 22, pad).Gap(14).Children(func() { page(c) })
 		})

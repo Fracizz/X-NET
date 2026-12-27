@@ -19,7 +19,7 @@ func (s *desktopUI) joinGroup(value string) {
 			s.groupError = "永久组网码已停用，请向管理员索取新邀请。"
 		}
 		if strings.HasPrefix(code, "xn1.") || strings.HasPrefix(code, "qn1.") {
-			s.groupError = "这是双端邀请码，请在「概览」选择「输入邀请码」。"
+			s.groupError = "这是双端邀请码，请向管理员索取多设备邀请码（xni1.）。"
 		}
 		return
 	}

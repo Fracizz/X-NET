@@ -28,6 +28,14 @@ func TestNativeGroupJoin(t *testing.T) {
 		r.idle()
 		if page == "overview" {
 			nativeShot(t, r.v, "group-join")
+			for _, prefix := range []string{"xn1.", "qn1."} {
+				r.v.SetClipboard(prefix + code[5:])
+				r.click("粘贴并加入")
+				r.idle()
+				if !r.v.HasText("索取多设备邀请码") || r.v.HasText("输入邀请码") {
+					t.Fatal(r.v.Texts())
+				}
+			}
 			r.v.SetClipboard("xnh1." + code[5:])
 			r.click("粘贴并加入")
 			r.idle()

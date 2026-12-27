@@ -9,6 +9,31 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func (s *desktopUI) meshJoinPage(c *ui.Context) {
+	note(c, s.state.Problem)
+	s.groupJoinCard(c)
+	m := s.state.Mesh
+	card(c, func() {
+		row(c, func() {
+			tile(c, iconMesh, 38, c.Theme().Accent)
+			group(c, func() {
+				title(c, "手动组网")
+				if m != nil && m.Address != "" {
+					muted(c, fmt.Sprintf("本机身份 %s，已添加 %d 台设备", m.Address, len(m.Peers)))
+				} else {
+					muted(c, "没有 Hub 时，可与对方互换设备卡。")
+				}
+			})
+			if m != nil && m.Address != "" {
+				s.btn(c, "mesh-open", "管理设备", "quiet", func() { s.goPage("mesh") })
+				s.btn(c, "mesh-start", "启动网络", "", func() { s.meshApply("已启动多设备网络", "up") })
+			} else {
+				s.btn(c, "mesh-init", "创建本机身份", "", s.meshInit)
+			}
+		})
+	})
+}
+
 func (s *desktopUI) meshInit() {
 	s.ask("创建本机身份", "每台设备使用不同的虚拟 IP，范围为 10.89.0.1 至 10.89.0.254。私钥仅在本机保存。", "创建身份", false, []inputField{
 		{Label: "设备名称", Value: s.state.Name, Placeholder: "本机名称"},
