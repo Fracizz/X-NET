@@ -1,0 +1,53 @@
+name: Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check Windows code
+        run: go vet ./...
+      - name: Test all packages, including the boot service upgrade
+        env:
+          XNET_TEST_SERVICE: "1"
+        run: go test -count=1 ./...
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check formatting and code
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+      - name: Test all packages with the race detector
+        run: go test -race -count=1 ./...
+      - name: Test real traffic in isolated network namespaces
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o x-net .
+          sudo python3 tests/netns.py ./x-net
+          sudo env XNET_TEST_DIRECT=1 python3 tests/routed.py ./x-net
+          sudo python3 tests/office.py ./x-net

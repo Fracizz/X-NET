@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/binary"
-	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 )
@@ -11,31 +11,32 @@ import (
 // continue to authenticate the original addresses, including return traffic.
 type Mapping struct{ Remote, Local Prefix }
 
+func localRoute(remote Prefix, mappings []Mapping) Prefix {
+	for _, m := range mappings {
+		if m.Remote == remote {
+			return m.Local
+		}
+	}
+	return remote
+}
+
 func localRoutes(remote []Prefix, mappings []Mapping) []Prefix {
 	out := slices.Clone(remote)
 	for i, p := range remote {
-		for _, m := range mappings {
-			if m.Remote == p {
-				out[i] = m.Local
-				break
-			}
-		}
+		out[i] = localRoute(p, mappings)
 	}
 	return out
 }
 
-func (c runConfig) checkGrants() error {
-	if err := check(c.accepted, c.invite.Overlay); err != nil {
-		return err
-	}
+func checkMappings(mappings []Mapping) error {
 	seen := make(map[Prefix]bool)
-	for _, m := range c.mappings {
-		if !slices.Contains(c.accepted, m.Remote) || seen[m.Remote] || m.Remote.Bits() != m.Local.Bits() || m.Remote == m.Local {
-			return errors.New("映射须对应唯一的已接入网段，前缀长度相同且地址不同")
+	for _, m := range mappings {
+		if seen[m.Remote] || !valid(m.Remote, meshOverlay) || !valid(m.Local, meshOverlay) || m.Remote.Bits() != m.Local.Bits() || m.Remote == m.Local {
+			return fmt.Errorf("映射网段须为前缀长度相同的其他私网网段，并避开 %v", meshOverlay)
 		}
 		seen[m.Remote] = true
 	}
-	return check(append(slices.Clone(c.shared), localRoutes(c.accepted, c.mappings)...), c.invite.Overlay)
+	return nil
 }
 
 // Adjust an IPv4 or transport checksum for both changed words (RFC 1624).
@@ -98,40 +99,22 @@ func translate(packet []byte, mappings []Mapping, inbound bool) []byte {
 	return packet
 }
 
-// Suggestions do not install routes. The adapter checks the full OS route
-// table again after the user confirms the alias.
-func suggestions(s State, overlay Prefix) map[string]string {
-	var out map[string]string
-	busy := append(localRoutes(s.Accepted, s.Mappings), s.Shared...)
-	busy = append(busy, overlay)
-	for _, c := range s.Candidates {
-		busy = append(busy, c.CIDR)
-	}
-	occupied := func(p Prefix) bool { return slices.ContainsFunc(busy, func(b Prefix) bool { return b.Overlaps(p) }) }
-	for _, remote := range s.Offered {
-		if !occupied(remote) || slices.Contains(s.Accepted, remote) {
-			continue
+// freeRange proposes an unused private range as large as remote. It keeps the
+// last octets, so 192.168.252.17 becomes 10.201.252.17.
+func freeRange(remote Prefix, busy []Prefix) (Prefix, bool) {
+	a := remote.Addr().As4()
+	for i := 0; i < 273; i++ {
+		b := [4]byte{10, byte(201 + i), a[2], a[3]}
+		if i >= 256 {
+			b = [4]byte{172, byte(16 + i - 256), a[2], a[3]}
 		}
-		a := remote.Addr().As4()
-		for i := 0; i < 273; i++ {
-			b := [4]byte{10, byte(201 + i), a[2], a[3]}
-			if i >= 256 {
-				b = [4]byte{172, byte(16 + i - 256), a[2], a[3]}
-			}
-			if i == 272 {
-				b = [4]byte{192, 168, a[2], a[3]}
-			}
-			alias := netip.PrefixFrom(netip.AddrFrom4(b), remote.Bits()).Masked()
-			if !valid(alias, overlay) || occupied(alias) || slices.ContainsFunc(s.Offered, func(p Prefix) bool { return p.Overlaps(alias) }) {
-				continue
-			}
-			if out == nil {
-				out = make(map[string]string)
-			}
-			out[remote.String()] = alias.String()
-			busy = append(busy, alias)
-			break
+		if i == 272 {
+			b = [4]byte{192, 168, a[2], a[3]}
+		}
+		alias := netip.PrefixFrom(netip.AddrFrom4(b), remote.Bits()).Masked()
+		if valid(alias, meshOverlay) && !slices.ContainsFunc(busy, alias.Overlaps) {
+			return alias, true
 		}
 	}
-	return out
+	return Prefix{}, false
 }

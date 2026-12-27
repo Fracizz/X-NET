@@ -14,26 +14,31 @@ import (
 )
 
 func TestRoutes(t *testing.T) {
-	local := netip.MustParseAddr("10.88.0.1")
-	p := netip.MustParsePrefix
+	p, ip := netip.MustParsePrefix, netip.MustParseAddr
+	local := ip("10.89.0.1")
 	existing := []netip.Prefix{p("0.0.0.0/0"), p("192.168.1.0/24")}
-	peer := p("10.88.0.2/32")
-	for _, routes := range [][]netip.Prefix{{peer}, {peer, p("10.1.0.0/16"), p("172.16.0.0/12"), p("192.168.252.0/24")}} {
+	for _, routes := range [][]netip.Prefix{{overlay}, {overlay, p("10.1.0.0/16"), p("172.16.0.0/12"), p("192.168.252.0/24")}} {
 		if err := validate(local, routes, existing); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, invalid := range []string{"10.88.0.0/30", "10.88.0.1/32", "10.88.0.3/32", "0.0.0.0/0", "127.0.0.1/32", "8.8.8.8/32", "172.16.0.0/11", "192.168.0.0/15", "192.168.1.3/32", "192.168.2.9/24", "192.168.0.0/16", "::/0", "fd00::/8"} {
-		if err := validate(local, []netip.Prefix{peer, p(invalid)}, existing); err == nil {
+	for _, invalid := range []string{"10.89.0.0/24", "10.89.0.7/32", "0.0.0.0/0", "127.0.0.1/32", "8.8.8.8/32", "172.16.0.0/11", "192.168.0.0/15", "192.168.1.3/32", "192.168.2.9/24", "::/0", "fd00::/8"} {
+		if err := validate(local, []netip.Prefix{overlay, p(invalid)}, existing); err == nil {
 			t.Errorf("accepted %v", invalid)
 		}
 	}
-	if err := validate(local, []netip.Prefix{peer, peer}, nil); err == nil {
+	lan := p("192.168.2.0/24")
+	if err := validate(local, []netip.Prefix{overlay, lan, lan}, nil); err == nil {
 		t.Fatal("overlapping routes accepted")
 	}
-	for _, current := range []string{"10.88.0.0/24", "10.88.0.0/30", "10.88.0.2/32"} {
-		if err := validate(local, []netip.Prefix{peer}, []netip.Prefix{p(current)}); err == nil {
-			t.Fatalf("virtual range conflict with %v accepted", current)
+	for _, bad := range []string{"10.89.0.0", "10.89.0.255", "10.88.0.1", "8.8.8.8", "fd00::1"} {
+		if err := validate(ip(bad), []netip.Prefix{overlay}, nil); err == nil {
+			t.Fatal("accepted local address", bad)
+		}
+	}
+	for _, routes := range [][]netip.Prefix{nil, {lan}, {p("10.88.0.0/24")}} {
+		if err := validate(local, routes, nil); err == nil {
+			t.Fatal("accepted a missing overlay", routes)
 		}
 	}
 }
@@ -42,13 +47,13 @@ func TestRoutes(t *testing.T) {
 // must still join the mesh and reach a narrower remote LAN.
 func TestWideRoutes(t *testing.T) {
 	p := netip.MustParsePrefix
-	overlay, lan := p("10.89.0.0/24"), p("192.168.252.0/24")
+	lan := p("192.168.252.0/24")
 	check := func(existing ...string) error {
 		var table []netip.Prefix
 		for _, s := range existing {
 			table = append(table, p(s))
 		}
-		return validateMode(netip.MustParseAddr("10.89.0.1"), []netip.Prefix{overlay, lan}, table, true)
+		return validate(netip.MustParseAddr("10.89.0.1"), []netip.Prefix{overlay, lan}, table)
 	}
 	if err := check("0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1", "10.0.0.0/8", "10.89.0.0/16", "192.168.0.0/16", "10.0.0.10/32"); err != nil {
 		t.Fatal(err)
@@ -94,7 +99,7 @@ func packet(src, dst netip.Addr) []byte {
 }
 
 func TestPacketFilterAndRelease(t *testing.T) {
-	local := netip.MustParseAddr("10.88.0.1")
+	local := netip.MustParseAddr("10.89.0.1")
 	target := netip.MustParseAddr("192.168.2.100")
 	other := netip.MustParseAddr("192.168.1.100")
 	d := &fakeDevice{packets: [][]byte{packet(local, target), packet(local, other), packet(other, target), nil}}
@@ -129,40 +134,9 @@ func TestWintunAsset(t *testing.T) {
 	}
 }
 
-func TestDynamicPair(t *testing.T) {
-	ip := netip.MustParseAddr
-	p := netip.MustParsePrefix
-	for _, pair := range [][2]string{
-		{"10.255.255.253", "10.255.255.254"},
-		{"172.21.4.78", "172.21.4.77"},
-		{"192.168.0.5", "192.168.0.6"},
-	} {
-		if err := validate(ip(pair[0]), []netip.Prefix{p(pair[1] + "/32")}, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, pair := range [][2]string{
-		{"10.0.0.0", "10.0.0.1/32"},
-		{"10.0.0.3", "10.0.0.2/32"},
-		{"10.0.0.9", "10.0.0.2/32"},
-		{"10.0.0.1", "10.0.0.2/31"},
-		{"10.0.0.1", "10.0.0.1/32"},
-		{"10.0.0.1", "10.1.0.0/16"},
-		{"8.8.8.1", "8.8.8.2/32"},
-		{"fd00::1", "fd00::2/128"},
-	} {
-		if err := validate(ip(pair[0]), []netip.Prefix{p(pair[1])}, nil); err == nil {
-			t.Fatalf("accepted %v", pair)
-		}
-	}
-	if err := validate(ip("10.0.0.1"), nil, nil); err == nil {
-		t.Fatal("accepted missing peer")
-	}
-}
-
 func TestMeshRouteChangesRetryWithoutReplacingAdapter(t *testing.T) {
 	parse := netip.MustParsePrefix
-	overlay, kept, blocked := parse("10.89.0.0/24"), parse("192.168.21.0/24"), parse("192.168.22.0/24")
+	kept, blocked := parse("192.168.21.0/24"), parse("192.168.22.0/24")
 	table := []netip.Prefix{blocked}
 	var changes []string
 	var failDelete bool

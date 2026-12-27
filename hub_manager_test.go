@@ -19,25 +19,18 @@ func TestHubDesktopManager(t *testing.T) {
 	if _, err = m.manage(ctx, "status"); err == nil {
 		t.Fatal("status before login")
 	}
-	if _, err = m.login(ctx, h.Codes[0].String(), false); err == nil {
+	if _, err = m.login(ctx, "xni1."+h.AdminCode()[5:], false); err == nil {
 		t.Fatal("ordinary invite authorized")
 	}
 	status, err := m.login(ctx, h.AdminCode(), false)
-	if err != nil || status.Invite != "" || status.Slots[0].Slot != "A" {
+	if err != nil || status.Invite != "" || status.Host != h.Host {
 		t.Fatal("login failed")
 	}
-	for _, a := range []string{"invite-a", "rotate-b"} {
-		r, e := m.manage(ctx, a)
-		if e != nil || r.Invite == "" {
-			t.Fatal(a)
-		}
-		code, e := relay.Parse(r.Invite)
-		if e != nil || a == "rotate-b" && code.Token == h.Codes[1].Token {
-			t.Fatal("invalid invite")
-		}
+	if r, e := m.manage(ctx, "rotate-admin"); e != nil || !relay.IsAdminCode(r.Invite) || r.Invite != h.AdminCode() {
+		t.Fatal("rotation failed", e)
 	}
 	m.logout()
-	if _, err = m.manage(ctx, "invite-a"); err == nil {
+	if _, err = m.manage(ctx, "status"); err == nil {
 		t.Fatal("session persisted after logout")
 	}
 }

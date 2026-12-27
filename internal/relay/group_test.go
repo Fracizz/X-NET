@@ -22,7 +22,7 @@ func TestGroupEnrollment(t *testing.T) {
 	if !ValidGroupCode(code) {
 		t.Fatal("missing group code")
 	}
-	for _, bad := range []string{"xnh1." + code[5:], h.Codes[0].String(), code[:len(code)-3]} {
+	for _, bad := range []string{"xnh1." + code[5:], "xn1." + code[5:], code[:len(code)-3]} {
 		if ValidGroupCode(bad) {
 			t.Fatal("accepted wrong credential")
 		}
@@ -75,8 +75,8 @@ func TestGroupEnrollment(t *testing.T) {
 	if !slices.Equal(status.Members, second) || status.Invite != "" || strings.Contains(string(raw), h.admin) || strings.Contains(string(raw), enc.EncodeToString(token)) {
 		t.Fatal("wrong public status")
 	}
-	operation(t, h, "rotate-a")
-	reloaded, err := Load(h.path, h.Codes[0].Host)
+	operation(t, h, "issue-5-1")
+	reloaded, err := Load(h.path, h.Host)
 	if err != nil || !slices.Equal(reloaded.roster(), second) || reloaded.AdminCode() != code || !reloaded.AllowRelay(key, token) {
 		t.Fatal("identity lost on rotation/restart")
 	}
@@ -178,7 +178,7 @@ func TestGroupAdminRotationAndRemoval(t *testing.T) {
 	if _, err = Manage(ctx, h.AdminCode(), action); !errors.Is(err, errStaleMember) {
 		t.Fatal("stale confirmation succeeded")
 	}
-	h2, err := Load(h.path, h.Codes[0].Host)
+	h2, err := Load(h.path, h.Host)
 	if err != nil || h2.AdminCode() != rotated.Invite || !slices.Equal(updated, h2.roster()) || h2.members[0].LastSeen == 0 {
 		t.Fatal("restart lost management changes", err)
 	}

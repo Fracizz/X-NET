@@ -19,7 +19,7 @@ import (
 )
 
 // Exchange ICE credentials exclusively inside the authenticated WireGuard
-// channel. The existing WebSocket stays up for revocation and fallback.
+// channel. The relay connection stays up for fallback.
 type iceOffer struct {
 	User, Pass string
 	Candidates []string
@@ -28,14 +28,19 @@ type directPath struct {
 	blocked  atomic.Pointer[[]Prefix]
 	incoming chan iceOffer
 	conn     atomic.Pointer[ice.Conn]
+	problem  atomic.Pointer[string] // why the last attempt failed
 }
 
-func (p *directPath) path() string {
-	if p.conn.Load() != nil {
-		return "direct"
+func (p *directPath) fail(reason string) { p.problem.Store(&reason) }
+
+// reason explains to the user why traffic still uses the relay.
+func (p *directPath) reason() string {
+	if s := p.problem.Load(); s != nil {
+		return *s
 	}
-	return "relay"
+	return "正在尝试直连"
 }
+
 func (p *directPath) send(relay func([]byte) error) func([]byte) error {
 	return func(b []byte) error {
 		if c := p.conn.Load(); c != nil {
@@ -65,25 +70,40 @@ func allowedDirect(ip net.IP, blocked []Prefix) bool {
 	a = a.Unmap()
 	return a.IsGlobalUnicast() && !slices.ContainsFunc(blocked, func(p Prefix) bool { return p.Contains(a) })
 }
-func stunForHub(hub netip.Addr) string {
+
+// Proxy software in TUN mode answers DNS queries with addresses from this
+// range. A mapping observed through it belongs to the proxy, not this device.
+var fakeIPs = netip.MustParsePrefix("198.18.0.0/15")
+
+// stunServer selects the address discovery service on the relay's machine.
+// The connected address also covers relays that are configured by name. An
+// empty server comes with the reason, if it is worth telling the user.
+func stunServer(host string, relay netip.Addr) (server, problem string) {
 	if override, ok := os.LookupEnv("XNET_STUN"); ok {
-		return override
+		if _, port, err := net.SplitHostPort(override); err != nil || port == "" || port == "0" {
+			return "", "已关闭公网地址发现"
+		}
+		return override, ""
 	}
-	if !hub.Is4() || hub.IsLoopback() {
-		return ""
+	_, err := netip.ParseAddrPort(host)
+	switch {
+	case !relay.IsValid() || relay.IsLoopback():
+		return "", ""
+	case !relay.Is4():
+		return "", "中继使用 IPv6 地址，无法获取本机公网 IPv4 地址"
+	case err != nil && fakeIPs.Contains(relay):
+		return "", "本机代理软件接管了 Hub 域名，请为它添加直连规则"
 	}
-	return netip.AddrPortFrom(hub, 16005).String()
+	return netip.AddrPortFrom(relay, 16005).String(), ""
 }
-func (p *directPath) run(ctx context.Context, c runConfig, hub netip.Addr, l *wire.Link) {
-	blocked := append(localRoutes(c.accepted, c.mappings), c.invite.Overlay)
-	p.connectICE(ctx, c.invite.Address(), c.invite.PeerAddress(), blocked, c.invite.Slot == 0, hub, l)
-}
-func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocked []Prefix, controlling bool, hub netip.Addr, l *wire.Link) {
+
+// connectICE makes one attempt and keeps the direct connection until it fails.
+func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, controlling bool, server, stunProblem string, l *wire.Link) {
 	filter := func(ip net.IP) bool {
 		if current := p.blocked.Load(); current != nil {
 			return allowedDirect(ip, *current)
 		}
-		return allowedDirect(ip, blocked)
+		return allowedDirect(ip, []Prefix{meshOverlay})
 	}
 	log := logging.NewDefaultLoggerFactory()
 	log.DefaultLogLevel = logging.LogLevelDisabled
@@ -96,14 +116,16 @@ func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocke
 		ice.WithFailedTimeout(12 * time.Second), ice.WithSTUNGatherTimeout(2 * time.Second),
 	}
 	types := []ice.CandidateType{ice.CandidateTypeHost}
-	if addr, err := netip.ParseAddrPort(stunForHub(hub)); err == nil && addr.Port() != 0 {
-		if url, e := stun.ParseURI("stun:" + addr.String()); e == nil {
+	if server != "" {
+		if url, e := stun.ParseURI("stun:" + server); e == nil {
 			opts = append(opts, ice.WithUrls([]*stun.URI{url}))
 			types = append(types, ice.CandidateTypeServerReflexive)
+			stunProblem = "未能从 " + server + "（UDP）获取本机公网地址，请升级 Hub 并放行该端口"
 		}
 	}
 	a, e := ice.NewAgentWithOptions(append(opts, ice.WithCandidateTypes(types))...)
 	if e != nil {
+		p.fail("无法启动直连检测：" + e.Error())
 		return
 	}
 	defer a.Close()
@@ -134,6 +156,9 @@ func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocke
 			close(gathered)
 			return
 		}
+		if x.Type() == ice.CandidateTypeServerReflexive {
+			stunProblem = ""
+		}
 		if x.Type() == ice.CandidateTypeServerReflexive || len(local.Candidates) < 12 {
 			if x.Type() == ice.CandidateTypeServerReflexive {
 				local.Candidates = append([]string{x.Marshal()}, local.Candidates[:min(len(local.Candidates), 11)]...)
@@ -160,6 +185,7 @@ func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocke
 		local.Candidates = local.Candidates[:len(local.Candidates)-1]
 	}
 	if len(local.Candidates) == 0 {
+		p.fail("本机没有可用于直连的网络地址")
 		return
 	}
 	packet := append(probe(me, peer, 3, 0)[:21], body...)
@@ -171,14 +197,31 @@ func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocke
 	defer deadline.Stop()
 	var conn *ice.Conn
 	defer p.conn.Store(nil)
+	var established, peerMapped bool
+	explain := func() {
+		switch {
+		case established:
+			p.fail("直连已中断，正在重试")
+		case conn == nil:
+			p.fail("对方没有响应直连请求，对方可能设置了仅使用中继")
+		case stunProblem != "":
+			p.fail(stunProblem)
+		case !peerMapped:
+			p.fail("对方未获取到公网地址，请在对方设备上查看原因")
+		default:
+			p.fail("两端网络的 UDP 无法互通，可能受 NAT 类型或防火墙限制")
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-failed:
+			explain()
 			return
 		case <-deadline.C:
 			if conn == nil || !connected.Load() {
+				explain()
 				return
 			}
 		case <-resend.C:
@@ -186,6 +229,7 @@ func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocke
 				if remote, ok := conn.RemoteAddr().(*net.UDPAddr); ok && !filter(remote.IP) {
 					return
 				}
+				established = true
 				p.conn.Store(conn)
 			} else {
 				l.Write(packet)
@@ -201,6 +245,7 @@ func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocke
 					(x.Type() != ice.CandidateTypeHost && x.Type() != ice.CandidateTypeServerReflexive) {
 					continue
 				}
+				peerMapped = peerMapped || x.Type() == ice.CandidateTypeServerReflexive
 				_ = a.AddRemoteCandidate(x)
 			}
 			if controlling {

@@ -72,10 +72,9 @@ func TestLinuxTunnel(t *testing.T) {
 	run("-4", "route", "add", "192.168.5.0/24", "dev", "lo")
 	defer run("-4", "route", "del", "192.168.5.0/24", "dev", "lo")
 	snapshot := run("-4", "route", "show", "table", "all")
-	local := netip.MustParseAddr("172.19.18.10")
-	peer := netip.MustParsePrefix("172.19.18.9/32")
+	local := netip.MustParseAddr("10.89.0.1")
 	conflict := netip.MustParsePrefix("192.168.5.1/32")
-	if dev, err := Open(local, []netip.Prefix{peer, conflict}, func([]byte) {}); err == nil {
+	if dev, err := OpenMesh(local, []netip.Prefix{overlay, conflict}, func([]byte) {}); err == nil {
 		dev.Close()
 		t.Fatal("existing route overridden")
 	}
@@ -84,8 +83,8 @@ func TestLinuxTunnel(t *testing.T) {
 	}
 
 	packets := make(chan []byte, 4)
-	routes := []netip.Prefix{peer, netip.MustParsePrefix("192.168.252.0/24")}
-	a, err := Open(local, routes, func(packet []byte) { packets <- bytes.Clone(packet) })
+	routes := []netip.Prefix{overlay, netip.MustParsePrefix("192.168.252.0/24")}
+	a, err := OpenMesh(local, routes, func(packet []byte) { packets <- bytes.Clone(packet) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +96,7 @@ func TestLinuxTunnel(t *testing.T) {
 		existing.Close()
 		t.Fatal("reopened existing TUN")
 	}
-	for _, remote := range []string{peer.Addr().String(), "192.168.252.125"} {
+	for _, remote := range []string{"10.89.0.2", "192.168.252.125"} {
 		result := run("-4", "route", "get", remote)
 		if !strings.Contains(result, "dev "+name) || !strings.Contains(result, "src "+local.String()) {
 			t.Fatal(result)

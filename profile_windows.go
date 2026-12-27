@@ -8,8 +8,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func newProfile(d *Desk, dir string) *profile {
-	p := readProfile(d, dir, protectProfile, unprotectProfile)
+func newProfile(dir string) *profile {
+	p := readProfile(dir, protectProfile, unprotectProfile)
 	p.guard = desktopAllowed
 	return p
 }

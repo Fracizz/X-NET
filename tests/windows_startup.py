@@ -31,12 +31,12 @@ def check_pipes(exe):
         assert not help_result.stderr
         if exe.name == "x-net-cli.exe":
             assert run().stdout == help_result.stdout
-        empty = run("join", "test", "-")
+        empty = run("mesh", "join", "-")
         assert empty.returncode == 1 and not empty.stdout
-        assert json.loads(empty.stderr)["error"] == "未收到邀请码"
-        invalid = run("join", "test", "-", data=b"invalid\n")
+        assert json.loads(empty.stderr)["error"].startswith("未收到")
+        invalid = run("mesh", "join", "-", data=b"invalid\n")
         assert invalid.returncode == 1 and not invalid.stdout
-        assert json.loads(invalid.stderr)["error"] != "未收到邀请码"
+        assert not json.loads(invalid.stderr)["error"].startswith("未收到")
 
 
 def check_parent_console(exe):

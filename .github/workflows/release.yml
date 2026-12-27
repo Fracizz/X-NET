@@ -1,0 +1,44 @@
+name: Release draft
+
+# Builds the packages for a version tag. The draft becomes public only when
+# someone reviews and publishes it.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Install the Windows resource compiler
+        run: sudo apt-get update && sudo apt-get install -y binutils-mingw-w64-x86-64
+      - name: Test and build
+        run: |
+          go test -count=1 ./...
+          ./build.sh dist
+          test "v$(./dist/x-net help | head -1 | cut -d' ' -f2)" = "$GITHUB_REF_NAME"
+          python3 tests/windows_startup.py dist
+      - name: Package and create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="X-Net-${GITHUB_REF_NAME#v}"
+          docs="README.md MESH.md SKILL.md SERVICE.md THIRD_PARTY.txt"
+          cd dist
+          zip -9 "../$name-windows-amd64.zip" x-net.exe x-net-cli.exe $docs
+          tar -czf "../$name-linux-amd64.tar.gz" x-net x-net-stun x-net-relay $docs
+          cd ..
+          sha256sum "$name"-* >SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "X-Net $GITHUB_REF_NAME" \
+            $(case "$name" in *-*-*) echo --prerelease;; esac) --generate-notes "$name"-* SHA256SUMS

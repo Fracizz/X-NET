@@ -55,27 +55,14 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
     call('a','ai','get','office-pc','work:report.txt',str(base/'received.txt'))
     assert (base/'received.txt').read_bytes()==(base/'report.txt').read_bytes()
     print('PASS: paired peer, task, put/get')
+    # A Hub started by an older service unit still passes -overlay.
     addr=address()
-    args=['hub','-listen',addr,'-host',addr,'-data',str(base/'hub.json')]
-    codes=[line.split()[1] for line in call('hub',*args,'-codes').splitlines()]
+    args=['hub','-listen',addr,'-host',addr,'-overlay','10.88.0.0/30','-data',str(base/'hub.json')]
+    assert call('hub',*args,'-admin-code').startswith('xna1.')
     service('hub',*args)
-    for name in ['a','b']:service(name,'daemon','--userspace')
-    call('b','join','公司电脑','-',data=codes[1])
-    call('b','share','192.168.252.0/24')
-    wait('b',lambda s:s['Phase']=='waiting')
-    if len(sys.argv)>2:
-        subprocess.run(['node',sys.argv[2],binary],env=env('a'),input=codes[0],text=True,check=True,timeout=60)
-    else:
-        call('a','join','家里电脑','-',data=codes[0])
-        call('a','share','192.168.1.0/24')
-    wait('a',lambda s:s['Phase']=='online' and s['Offered']==['192.168.252.0/24'])
-    wait('b',lambda s:s['Phase']=='online' and s['Offered']==['192.168.1.0/24'])
-    assert json.loads(call('a','status'))['Userspace']
-    assert not json.loads(call('a','status'))['VirtualReady']
-    result=subprocess.run([binary,'accept','192.168.252.0/24'],env=env('a'),capture_output=True,timeout=6)
-    assert result.returncode!=0
-    call('a','unshare','192.168.1.0/24')
-    wait('b',lambda s:s['Phase']=='online' and not s['Offered'])
-    call('a','disconnect')
-    wait('b',lambda s:s['Phase']=='waiting')
-    print('PASS: two CLI clients, approved routes, userspace-only refusal, withdrawal and disconnect')
+    service('a','daemon')
+    state=wait('a',lambda s:True)
+    assert not state['Mesh']['Running'] and state['Mesh']['Address']=='' and call('a','peers')=='[]'
+    for retired in (['share','192.168.1.0/24'],['disconnect'],['ping']):
+        assert subprocess.run([binary,*retired],env=env('a'),capture_output=True,timeout=6).returncode!=0
+    print('PASS: idle client, Hub with retired flag, retired commands refused')

@@ -80,19 +80,19 @@ func (s *desktopUI) inviteProgress(c *ui.Context, m *nativeForm) {
 
 func (s *desktopUI) removeMember(v relay.Member, device bool) {
 	s.ask("移除设备？", v.Name+" · "+v.Address.String()+"\n指纹 "+meshFingerprint(v.Key)+"\n将撤销设备身份并释放地址，其他设备同步后断开与它的连接。它需要新邀请才能再次加入。持有管理码仍可加入，必要时请重置管理码。", "移除设备", true, nil, func([]string) {
-		s.runHub(v.RemoveAction(), "", device)
+		s.runHub(v.RemoveAction(), device)
 	})
 }
 
 func (s *desktopUI) changeRole(v relay.Member, device bool) {
 	if v.Admin {
 		s.ask("取消管理员？", v.Name+" · "+v.Address.String()+"\n保留成员身份。持有管理码仍可重新取得权限，必要时请重置管理码。", "取消管理员", true, nil, func([]string) {
-			s.runHub(v.DemoteAction(), "", device)
+			s.runHub(v.DemoteAction(), device)
 		})
 		return
 	}
 	s.ask("设为管理员？", v.Name+" · "+v.Address.String()+"\n它将能添加、移除设备和管理 Hub，无需接触管理码。", "设为管理员", false, nil, func([]string) {
-		s.runHub(v.PromoteAction(), "", device)
+		s.runHub(v.PromoteAction(), device)
 	})
 }
 
@@ -106,7 +106,7 @@ func (s *desktopUI) invitations(c *ui.Context, m *relay.Management, device bool)
 			})
 			s.btn(c, "renew-"+invite.ID, "重新生成", "", func() { s.inviteDevice(device, invite.ID) })
 			s.btn(c, "revoke-"+invite.ID, "撤销", "danger", func() {
-				s.ask("撤销邀请？", "未使用的次数将失效，已加入的成员保留。", "撤销邀请", true, nil, func([]string) { s.runHub("revoke-"+invite.ID, "", device) })
+				s.ask("撤销邀请？", "未使用的次数将失效，已加入的成员保留。", "撤销邀请", true, nil, func([]string) { s.runHub("revoke-"+invite.ID, device) })
 			})
 		})
 	}
@@ -148,7 +148,7 @@ func (s *desktopUI) inviteDevice(device bool, replace string) {
 		if replace != "" {
 			action += "-" + replace
 		}
-		s.runHub(action, "", device)
+		s.runHub(action, device)
 	})
 }
 
@@ -157,5 +157,5 @@ func (s *desktopUI) rotateAdmin(revoke bool) {
 	if revoke {
 		action, desc = "rotate-revoke", "包括本机在内的所有管理员设备都将变为普通成员，请重新导入新管理码。"
 	}
-	s.ask("重置管理码？", "旧管理码和未使用的组网邀请立即失效。"+desc, "确认重置", true, nil, func([]string) { s.hubCommand(action, "") })
+	s.ask("重置管理码？", "旧管理码和未使用的组网邀请立即失效。"+desc, "确认重置", true, nil, func([]string) { s.runHub(action, s.deviceHub) })
 }

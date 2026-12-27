@@ -4,20 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/egoist/mygo/ui"
-	"time"
-
+	"path/filepath"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
+	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/windows"
 
 	"x-net/internal/agent"
 )
 
 // Panel keeps native actions separate from saved credentials.
 type Panel struct {
-	d          *Desk
 	profile    *profile
 	manager    hubManager
 	trayFailed atomic.Bool
@@ -42,14 +42,31 @@ func panelCall[T any](p *Panel, args ...string) (T, error) {
 func (p *Panel) Status() State {
 	s, err := panelCall[State](p, "status")
 	if err != nil {
-		return State{Phase: "idle", Name: computerName(), Problem: err.Error()}
+		return State{Name: computerName(), Problem: err.Error()}
 	}
 	if s.Version != "" && s.Version != appVersion {
-		s.Problem = "开机服务仍在运行 " + s.Version + "，请在「设置」卸载后重新安装，网络和授权会保留。"
+		s.Problem = "开机服务仍在运行 " + s.Version + "，请在「设置」升级服务，网络和授权会保留。"
 	}
 	return s
 }
-func (p *Panel) Apply(args []string) error    { _, err := p.profile.dispatch(args); return err }
+
+// ExportDiagnostics saves the report where the user finds downloads.
+func (p *Panel) ExportDiagnostics() (string, error) {
+	text, err := panelCall[string](p, "diagnose")
+	if err != nil {
+		text = diagnosis(State{Name: computerName(), Problem: err.Error()}, p.profile.mesh.dir)
+	}
+	dir, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, 0)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, diagnosisName())
+	if err = writeDiagnosis(path, text); err != nil {
+		return "", err
+	}
+	mygo.Shell.ShowItemInFolder(path)
+	return path, nil
+}
 func (p *Panel) Peers() ([]agent.Peer, error) { return agent.Peers() }
 
 func (p *Panel) Preferences() Preferences {
@@ -61,14 +78,14 @@ func (p *Panel) Preferences() Preferences {
 	return prefs
 }
 
-func (p *Panel) SetPreferences(remember, autoStart, tray, rememberRoutes bool) error {
+func (p *Panel) SetPreferences(autoStart, tray bool) error {
 	previous := mygo.App.OpenAtLogin()
 	if previous != autoStart {
 		if err := mygo.App.SetOpenAtLogin(autoStart); err != nil {
 			return errors.New("无法更新 Windows 登录启动项")
 		}
 	}
-	if err := p.profile.set(remember, tray, rememberRoutes); err != nil {
+	if err := p.profile.setTray(tray); err != nil {
 		if previous != autoStart {
 			if e := mygo.App.SetOpenAtLogin(previous); e != nil {
 				return errors.Join(err, errors.New("请检查 Windows 登录启动项"))
@@ -87,7 +104,7 @@ func primaryDesktop() bool {
 }
 
 func desktop(p *profile) error {
-	panel := &Panel{d: p.d, profile: p}
+	panel := &Panel{profile: p}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	view := newDesktopUI(ctx, panel)
@@ -106,7 +123,6 @@ func desktop(p *profile) error {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
 	mygo.App.OnQuitCanceled(func() { quitting = false })
 	mygo.App.WhenReady(func() {
-		p.restore()
 		menu := mygo.NewMenu([]*mygo.MenuItem{
 			{Label: "打开 X-Net", Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
 			mygo.Separator(),

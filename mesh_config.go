@@ -50,6 +50,9 @@ type MeshPeer struct {
 	Endpoints        []string
 	Shared, Accepted []Prefix
 	Dropped          []Prefix `json:",omitempty"`
+	// Mapped gives a remote LAN another range on this device only, for LANs
+	// that use the same addresses. The peer never learns of it.
+	Mapped []Mapping `json:",omitempty"`
 }
 
 func meshAddressOK(ip netip.Addr) bool {
@@ -202,7 +205,7 @@ func validateMesh(c MeshConfig) error {
 	}
 	ips := map[netip.Addr]bool{c.Address: true}
 	keys := map[[32]byte]bool{local: true}
-	var accepted []Prefix
+	var accepted []Prefix // as addressed on this device
 	if err := check(c.SharedAll, meshOverlay); err != nil {
 		return err
 	}
@@ -243,8 +246,11 @@ func validateMesh(c MeshConfig) error {
 				return fmt.Errorf("无效的停用网段：%v", r)
 			}
 		}
+		if err := checkMappings(p.Mapped); err != nil {
+			return err
+		}
 		shared = append(shared, p.Shared...)
-		accepted = append(accepted, p.Accepted...)
+		accepted = append(accepted, p.reserved()...)
 	}
 	// One local share may be granted to several peers. Inbound destinations
 	// must have one owner and cannot be forwarded back out as local shares.

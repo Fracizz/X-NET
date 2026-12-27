@@ -20,44 +20,6 @@ func manageTester(s *desktopUI) *ui.Tester {
 	}, 600, 800)
 }
 
-func TestNativeHubSummary(t *testing.T) {
-	m := relay.Management{
-		Host: "hub.example.com:16004", Overlay: "10.88.0.0/30",
-		Slots: [2]relay.SlotStatus{
-			{Slot: "A", Name: strings.Repeat("测试", 16), Address: "10.88.0.1", Online: true, TxBytes: 1536, Shared: []string{"192.168.252.17/32"}},
-			{Slot: "B", Address: "10.88.0.2"},
-		},
-	}
-	s := &desktopUI{page: "hub", hub: &m, compact: true}
-	tt := manageTester(s)
-	for _, label := range []string{"1 / 2", "设备 A", "10.88.0.1", "1.5 KiB", "192.168.252.17/32", "设备 B", "10.88.0.2", "等待设备加入"} {
-		if !tt.HasText(label) {
-			t.Fatalf("missing %q in Hub summary %v", label, tt.Texts())
-		}
-	}
-	for _, label := range []string{"查看邀请码", "重置邀请码"} {
-		count := 0
-		for _, info := range tt.AccessAll() {
-			if info.Role == ui.RoleButton && info.Name == label && !info.Offscreen {
-				count++
-			}
-		}
-		if count != 2 {
-			t.Errorf("visible %s buttons = %d, want 2", label, count)
-		}
-	}
-	s.hubProblem = "连接失败"
-	tt.Frame()
-	if !tt.HasText("连接失败") || !tt.HasText("10.88.0.1") {
-		t.Error("failed refresh should keep the last status with a warning")
-	}
-	s.hub, s.hubProblem = nil, ""
-	tt.Frame()
-	if !tt.HasText("输入管理码") || tt.HasText("10.88.0.1") || tt.HasText("查看邀请码") {
-		t.Error("logged-out Hub view still shows management data or controls")
-	}
-}
-
 func TestNativeAbout(t *testing.T) {
 	s := newDesktopUI(t.Context(), nil)
 	s.service.State = "未安装"
@@ -87,7 +49,7 @@ func TestNativeAbout(t *testing.T) {
 }
 
 func TestNativePreferenceGuards(t *testing.T) {
-	s := &desktopUI{page: "settings", compact: true, service: ServiceStatus{State: "未安装"}, state: State{Phase: "waiting"}}
+	s := &desktopUI{page: "settings", compact: true, service: ServiceStatus{State: "未安装"}}
 	tt := manageTester(s)
 	check := func(label string, role ui.Role, disabled bool) {
 		t.Helper()
@@ -96,20 +58,27 @@ func TestNativePreferenceGuards(t *testing.T) {
 			t.Fatalf("%q present=%t disabled=%t, want disabled=%t", label, ok, info.Disabled, disabled)
 		}
 	}
-	check("记住网段授权", ui.RoleSwitch, true)
+	check("登录 Windows 后启动", ui.RoleSwitch, false)
 	check("安装服务", ui.RoleButton, true)
-	s.prefs.Remember = true
+	s.state.Mesh = &MeshView{Managed: true}
 	tt.Frame()
-	check("记住网段授权", ui.RoleSwitch, false)
 	check("安装服务", ui.RoleButton, false)
-	s.service = ServiceStatus{State: "运行中", Installed: true, Running: true, Phase: "online", Path: "direct"}
+	s.service = ServiceStatus{State: "运行中", Installed: true, Running: true, Mesh: true}
 	tt.Frame()
-	check("记住网络并自动加入", ui.RoleSwitch, true)
-	check("记住网段授权", ui.RoleSwitch, true)
 	check("关闭窗口时最小化到托盘", ui.RoleSwitch, false)
 	check("卸载服务", ui.RoleButton, false)
-	if !tt.HasText("P2P 直连") {
-		t.Error("missing service transport")
+	for _, retired := range []string{"记住网络并自动加入", "记住网段授权"} {
+		if tt.HasText(retired) {
+			t.Fatal("retired setting shown", retired)
+		}
+	}
+}
+
+// An outdated Hub is named as the problem instead of showing an empty page.
+func TestNativeOutdatedHub(t *testing.T) {
+	s := &desktopUI{page: "hub", hub: &relay.Management{Host: "hub.example.com:16004"}}
+	if tt := manageTester(s); !tt.HasText("请先升级 Hub") || tt.HasText("添加设备") {
+		t.Fatal(tt.Texts())
 	}
 }
 
@@ -146,7 +115,7 @@ func TestNativeRememberedHub(t *testing.T) {
 		r.waitHub()
 		return r
 	}
-	idle := State{Phase: "idle"}
+	idle := State{}
 	r := open(idle)
 	r.openHub()
 	r.click("输入管理码")
@@ -158,7 +127,7 @@ func TestNativeRememberedHub(t *testing.T) {
 		t.Fatal("login was not remembered")
 	}
 	r = open(idle)
-	if r.s.page != "hub" || !r.v.HasText("本机加入网络") || !r.v.HasText(h.Codes[0].Host) || r.v.HasText(h.AdminCode()) {
+	if r.s.page != "hub" || !r.v.HasText("本机加入网络") || !r.v.HasText(h.Host) || r.v.HasText(h.AdminCode()) {
 		t.Fatal(r.v.Texts())
 	}
 	nativeShot(t, r.v, "remembered-hub")
@@ -171,17 +140,11 @@ func TestNativeRememberedHub(t *testing.T) {
 		}
 	}
 	r.click("管理选项")
-	if err := r.v.ChooseMenuItem("旧版双端管理"); err != nil {
-		t.Fatal(err)
+	if menu := strings.Join(r.v.Menu(), " "); strings.Contains(menu, "双端") {
+		t.Fatal(menu)
 	}
+	r.v.Key(0, ui.KeyEscape)
 	r.v.Frame()
-	if !r.v.HasText("设备 A") || !r.v.HasText("设备 B") || r.v.HasText("已加入 0 / 17 台设备") {
-		t.Fatal(r.v.Texts())
-	}
-	r.click("返回多设备网络")
-	if r.v.HasText("设备 A") {
-		t.Fatal("legacy view still visible")
-	}
 	r.click("本机加入网络")
 	r.idle()
 	r.click("确认加入")

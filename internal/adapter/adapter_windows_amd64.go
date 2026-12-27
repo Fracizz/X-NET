@@ -54,7 +54,7 @@ func (d lockedDevice) Close() error {
 	return errors.Join(d.device.Close(), windows.CloseHandle(d.lock))
 }
 
-func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) {
+func open(local netip.Addr, routes []netip.Prefix) (*Adapter, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return nil, errors.New("请退出并以管理员身份运行 X-Net，再加入网络以创建虚拟网卡")
 	}
@@ -94,7 +94,7 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := validateMode(local, routes, existing, mesh); err != nil {
+	if err := validate(local, routes, existing); err != nil {
 		return nil, err
 	}
 
@@ -153,22 +153,20 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 	}
 	ready = true
 	a := &Adapter{dev: lockedDevice{dev, lock}, local: local, routes: slices.Clone(routes), release: release}
-	if mesh {
-		a.table = func() ([]netip.Prefix, error) { return readTable(id) }
-		a.change = func(p netip.Prefix, add bool) error {
-			if add {
-				if e := id.AddRoute(p, netip.IPv4Unspecified(), 0); e != nil {
-					return e
-				}
-				added = append(added, p)
-			} else {
-				if e := id.DeleteRoute(p, netip.IPv4Unspecified()); e != nil && !errors.Is(e, windows.ERROR_NOT_FOUND) {
-					return e
-				}
-				added = slices.DeleteFunc(added, func(route netip.Prefix) bool { return route == p })
+	a.table = func() ([]netip.Prefix, error) { return readTable(id) }
+	a.change = func(p netip.Prefix, add bool) error {
+		if add {
+			if e := id.AddRoute(p, netip.IPv4Unspecified(), 0); e != nil {
+				return e
 			}
-			return nil
+			added = append(added, p)
+		} else {
+			if e := id.DeleteRoute(p, netip.IPv4Unspecified()); e != nil && !errors.Is(e, windows.ERROR_NOT_FOUND) {
+				return e
+			}
+			added = slices.DeleteFunc(added, func(route netip.Prefix) bool { return route == p })
 		}
+		return nil
 	}
 	return a, nil
 }

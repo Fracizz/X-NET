@@ -9,7 +9,7 @@ import (
 // The GUI build still accepts commands. Only borrow an existing console,
 // never create one, and keep any pipes or files supplied by the caller.
 func prepareCLI(args []string) {
-	if len(args) == 2 && args[0] == "service" && (args[1] == runDual || args[1] == runMesh) {
+	if len(args) == 2 && args[0] == "service" && (args[1] == runRetired || args[1] == runMesh) {
 		return
 	}
 	in, out, stderr := validStream(os.Stdin), validStream(os.Stdout), validStream(os.Stderr)

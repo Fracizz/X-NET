@@ -6,6 +6,7 @@ import (
 	"github.com/pion/stun/v4"
 	"golang.org/x/time/rate"
 	"net"
+	"time"
 )
 
 // Stateless UDP address discovery only. No TURN allocations or forwarding.
@@ -18,18 +19,25 @@ func Run(args []string) error {
 	if f.NArg() != 0 {
 		return errors.New("用法：x-net stun -listen :16005")
 	}
-	addr, e := net.ResolveUDPAddr("udp4", *listen)
-	if e != nil {
-		return e
-	}
-	conn, e := net.ListenUDP("udp4", addr)
+	conn, e := Listen(*listen)
 	if e != nil {
 		return e
 	}
 	defer conn.Close()
-	return serveSTUN(conn)
+	return Serve(conn)
 }
-func serveSTUN(conn *net.UDPConn) error {
+
+// Listen opens the UDP port of the discovery service.
+func Listen(listen string) (*net.UDPConn, error) {
+	addr, e := net.ResolveUDPAddr("udp4", listen)
+	if e != nil {
+		return nil, e
+	}
+	return net.ListenUDP("udp4", addr)
+}
+
+// Serve answers binding requests until conn is closed.
+func Serve(conn *net.UDPConn) error {
 	var buf [513]byte
 	limiter := rate.NewLimiter(100, 200)
 	for {
@@ -38,10 +46,10 @@ func serveSTUN(conn *net.UDPConn) error {
 			if errors.Is(e, net.ErrClosed) {
 				return e
 			}
-			if netErr, ok := e.(net.Error); ok && netErr.Temporary() {
-				continue
-			}
-			return e
+			// Windows reports oversized datagrams and unreachable clients
+			// here. Neither may end the service for everybody else.
+			time.Sleep(10 * time.Millisecond)
+			continue
 		}
 		if n > 512 || !stun.IsMessage(buf[:n]) || !limiter.Allow() {
 			continue

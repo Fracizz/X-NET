@@ -14,7 +14,7 @@ func TestBinding(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer srv.Close()
-	go serveSTUN(srv)
+	go Serve(srv)
 	c, e := net.DialUDP("udp4", nil, srv.LocalAddr().(*net.UDPAddr))
 	if e != nil {
 		t.Fatal(e)

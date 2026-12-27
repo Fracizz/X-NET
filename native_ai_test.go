@@ -43,18 +43,17 @@ func TestNativeAIPairing(t *testing.T) {
 	r.idle()
 }
 
-func TestNativeAIDualAndOffline(t *testing.T) {
-	st := dualFixture()
+func TestNativeAIAliasAndOffline(t *testing.T) {
+	st := meshFixture()
 	r := newNativeRig(t, "ai", st, 1120, 740)
-	r.v.SetClipboard("xai1:10.88.0.2:47821:" + strings.Repeat("7b", 32) + ":" + strings.Repeat("5a", 24))
+	r.v.SetClipboard("xai1:10.89.0.2:47821:" + strings.Repeat("7b", 32) + ":" + strings.Repeat("5a", 24))
 	r.click("粘贴配对码")
 	r.idle()
-	if r.s.modal == nil || r.s.modal.fields[0].Value != "xnet-10-88-0-2" {
+	if r.s.modal == nil || r.s.modal.fields[0].Value != "xnet-10-89-0-2" {
 		t.Fatal("missing alias for non-ASCII name")
 	}
 	r.click("取消")
-	st.PeerReady = false
-	r.s.state = st
+	st.Mesh.VirtualReady = false
 	r.v.Frame()
 	if r.v.HasText("粘贴配对码") || r.v.HasText("生成配对码") || !r.v.HasText("查看组网") {
 		t.Fatal(r.v.Texts())

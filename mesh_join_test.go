@@ -66,7 +66,7 @@ func fakeMeshNetwork(c MeshConfig) (*meshNetwork, error) {
 }
 
 func (r *joinRig) client(dir string) *profile {
-	p := &profile{d: newDesk(), mesh: meshManager{open: fakeMeshNetwork}}
+	p := &profile{mesh: meshManager{open: fakeMeshNetwork}}
 	p.mesh.mu.Lock()
 	p.setupMesh(dir)
 	p.mesh.mu.Unlock()

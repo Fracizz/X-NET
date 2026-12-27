@@ -10,7 +10,7 @@ import (
 )
 
 func TestCandidateNetlink(t *testing.T) {
-	s := candidateSet{overlay: defaultOverlay, best: make(map[Prefix]candidateRoute)}
+	s := candidateSet{overlay: meshOverlay, best: make(map[Prefix]candidateRoute)}
 	interfaces := map[uint32]string{4: "eth0", 9: "X-Net"}
 	add := func(typ uint8, table, index uint32) {
 		row := unix.RtMsg{Family: unix.AF_INET, Type: typ, Table: unix.RT_TABLE_MAIN, Dst_len: 24}

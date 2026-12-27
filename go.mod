@@ -5,7 +5,6 @@ go 1.27.3
 require (
 	github.com/Microsoft/go-winio v0.6.2
 	github.com/egoist/mygo v0.10.0
-	github.com/gorilla/websocket v1.5.3
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/logging v0.2.4
 	github.com/pion/stun/v4 v4.0.1

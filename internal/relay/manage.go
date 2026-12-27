@@ -15,17 +15,15 @@ import (
 	"time"
 
 	"x-net/internal/meshrelay"
-
-	"github.com/gorilla/websocket"
 )
 
 const managePath = "/v1/manage/"
 const adminPrefix = "xna1."
 
 type Management struct {
-	Host            string
-	Overlay         string
-	Slots           [2]SlotStatus
+	Host string
+	// Slots satisfies older desktops, which refuse a status without them.
+	Slots           [2]retiredSlot
 	Invitations     []Invitation     `json:",omitempty"`
 	TimedEnrollment bool             `json:",omitempty"`
 	GroupAdmin      bool             `json:",omitempty"`
@@ -38,19 +36,7 @@ type Management struct {
 	Promotion bool `json:",omitempty"`
 }
 
-// The counters measure successfully relayed WireGuard datagrams in the
-// current session. Since is the Unix timestamp in seconds, zero if offline.
-type SlotStatus struct {
-	Slot      string
-	Address   string
-	Online    bool
-	Name      string
-	Shared    []string
-	VirtualIP bool
-	Since     int64
-	TxBytes   uint64
-	RxBytes   uint64
-}
+type retiredSlot struct{ Slot string }
 
 type credential struct{ Host, Pin, Key string }
 
@@ -60,7 +46,7 @@ func (h *Hub) AdminCode() string {
 	return h.adminCode()
 }
 func (h *Hub) adminCode() string {
-	b, _ := json.Marshal(credential{h.Codes[0].Host, h.Codes[0].Pin, h.admin})
+	b, _ := json.Marshal(credential{h.Host, h.Pin, h.admin})
 	return adminPrefix + enc.EncodeToString(b)
 }
 
@@ -91,7 +77,7 @@ func pinnedTLS(expected string) *tls.Config {
 
 func supported(action string) bool {
 	switch action {
-	case "status", "rotate-admin", "rotate-revoke", "invite-a", "invite-b", "rotate-a", "rotate-b":
+	case "status", "rotate-admin", "rotate-revoke":
 		return true
 	}
 	if _, _, _, ok := parseIssue(action); ok {
@@ -165,7 +151,7 @@ func requestManagement(ctx context.Context, c credential, auth, action string) (
 	if err != nil || len(b) > limit || json.Unmarshal(b, &out) != nil {
 		return Management{}, errors.New("Hub 管理响应无效")
 	}
-	if out.Slots[0].Slot != "A" || out.Slots[1].Slot != "B" || len(out.Members) > maxMembers || len(out.Invitations) > maxInvitations {
+	if out.Host == "" || len(out.Members) > maxMembers || len(out.Invitations) > maxInvitations {
 		return Management{}, errors.New("Hub 管理状态无效")
 	}
 	if action == "status" {
@@ -260,7 +246,6 @@ func (h *Hub) manage(action, auth string) (Management, error) {
 		if err != nil {
 			return Management{}, err
 		}
-		action = "status"
 	case strings.HasPrefix(action, "remove-") || strings.HasPrefix(action, "demote-") || strings.HasPrefix(action, "promote-"):
 		demote, promote := strings.HasPrefix(action, "demote-"), strings.HasPrefix(action, "promote-")
 		i := slices.IndexFunc(h.members, func(r registration) bool {
@@ -269,7 +254,7 @@ func (h *Hub) manage(action, auth string) (Management, error) {
 		if i < 0 || demote && !h.members[i].Admin {
 			return Management{}, errStaleMember
 		}
-		key := h.members[i].Key
+		key, target := h.members[i].Key, h.members[i].Member
 		// A device must not lock everyone out by a slip on its own row.
 		// The management code from the server can still do anything.
 		others := slices.ContainsFunc(h.members, func(r registration) bool { return r.Admin && r.Key != key })
@@ -288,7 +273,8 @@ func (h *Hub) manage(action, auth string) (Management, error) {
 		if !demote && !promote {
 			h.revoke(key)
 		}
-		action = "status"
+		event, _, _ := strings.Cut(action, "-")
+		h.Log.Info("管理设备", "action", event, "name", target.Name, "ip", target.Address)
 	case action == "rotate-admin" || action == "rotate-revoke":
 		next := slices.Clone(h.members)
 		if action == "rotate-revoke" {
@@ -300,49 +286,14 @@ func (h *Hub) manage(action, auth string) (Management, error) {
 			return Management{}, err
 		}
 		secret = h.adminCode()
-		action = "status"
+		h.Log.Info("管理码已重置", "action", action)
 	}
-	out := Management{TimedEnrollment: true, Promotion: true, Invite: secret, GroupAdmin: true, LastSeen: make(map[string]int64), GroupEnabled: true, Members: h.roster(), Host: h.Codes[0].Host, Overlay: h.Codes[0].Overlay.String()}
+	out := Management{TimedEnrollment: true, Promotion: true, Invite: secret, GroupAdmin: true, LastSeen: make(map[string]int64), GroupEnabled: true, Members: h.roster(), Host: h.Host, Slots: [2]retiredSlot{{"A"}, {"B"}}}
 	for _, m := range h.members {
 		out.LastSeen[m.Address.String()] = max(m.LastSeen, h.seen[m.Key])
 	}
 	for _, v := range activeInvitations(h.invitations, h.members, time.Now().Unix()) {
 		out.Invitations = append(out.Invitations, v.Invitation)
-	}
-	if action != "status" {
-		n := 0
-		if strings.HasSuffix(action, "-b") {
-			n = 1
-		}
-		if strings.HasPrefix(action, "rotate-") {
-			token := newSecret()
-			if err := h.persistRotation(n, token); err != nil {
-				return Management{}, err
-			}
-			h.tokens[n] = token
-			if old := h.clients[n]; old != nil {
-				h.clients[n] = nil
-				old.revoked.Store(true)
-				old.c.Close()
-				if p := h.clients[1-n]; p != nil {
-					p.write(websocket.TextMessage, []byte("offline"))
-				}
-			}
-		}
-		code := h.Codes[n]
-		code.Token = h.tokens[n]
-		out.Invite = code.String()
-	}
-	for j, c := range h.clients {
-		info := SlotStatus{Shared: []string{}}
-		if c != nil {
-			info = c.info
-			info.TxBytes = c.tx.Load()
-			info.RxBytes = c.rx.Load()
-		}
-		info.Slot = []string{"A", "B"}[j]
-		info.Address = h.Codes[j].Address().String()
-		out.Slots[j] = info
 	}
 	return out, nil
 }

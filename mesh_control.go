@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,15 +17,19 @@ import (
 
 type MeshPeerView struct {
 	Name, Address, Fingerprint, Path  string
+	PathReason                        string `json:",omitempty"` // why traffic is relayed
 	Online                            bool
 	LatencyMS                         int64
 	TxBytes, RxBytes, TxBps, RxBps    uint64
 	RouteProblems                     map[string]string `json:",omitempty"`
 	Shared, Accepted, Offered, Active []Prefix
+	Mapped                            []Mapping         `json:",omitempty"`
+	Suggested                         map[string]string `json:",omitempty"` // free ranges for conflicting offers
 }
 type MeshRelayView struct {
-	Host   string
-	Online bool
+	Host    string
+	Online  bool
+	Problem string `json:",omitempty"`
 }
 type MeshView struct {
 	Revoked                                     bool     `json:",omitempty"`
@@ -48,6 +53,15 @@ type meshManager struct {
 	revoked     bool
 	syncProblem string
 	open        func(MeshConfig) (*meshNetwork, error) // replaced in tests
+}
+
+// eventDir holds the log. The boot service keeps it next to its identity, so
+// that uninstalling with any version of X-Net removes both.
+func (m *meshManager) eventDir() string {
+	if m.dir != "" && machineScope(m.groupDir()) {
+		return m.groupDir()
+	}
+	return m.dir
 }
 
 func meshFingerprint(key [32]byte) string {
@@ -77,10 +91,14 @@ func (m *meshManager) view() MeshView {
 	}
 	for i, code := range c.Relays {
 		h, _ := meshrelay.Validate(code)
-		s.Relays = append(s.Relays, MeshRelayView{h, m.net != nil && m.net.relays[i].Online()})
+		v := MeshRelayView{Host: h}
+		if m.net != nil {
+			v.Online, v.Problem = m.net.relays[i].Online(), m.net.relays[i].Problem()
+		}
+		s.Relays = append(s.Relays, v)
 	}
 	for i, spec := range c.Peers {
-		v := MeshPeerView{Name: spec.Name, Address: spec.Address.String(), Fingerprint: meshFingerprint(spec.Key), Path: "offline", Shared: c.sharedWith(spec), Accepted: spec.Accepted}
+		v := MeshPeerView{Name: spec.Name, Address: spec.Address.String(), Fingerprint: meshFingerprint(spec.Key), Path: "offline", Shared: c.sharedWith(spec), Accepted: spec.Accepted, Mapped: spec.Mapped}
 		if n := m.net; n != nil {
 			p := n.peers[i]
 			p.mu.RLock()
@@ -93,10 +111,7 @@ func (m *meshManager) view() MeshView {
 					v.TxBps, v.RxBps = p.txRate, p.rxRate
 				}
 				v.Online = true
-				v.Path = "relay"
-				if p.hint() != nil || p.ice.conn.Load() != nil || len(n.relays) == 0 {
-					v.Path = "direct"
-				}
+				v.Path, v.PathReason = n.path(p)
 				v.Offered = p.offered
 				v.Accepted = spec.acceptedRoutes(v.Offered)
 				v.RouteProblems = maps.Clone(p.skipped)
@@ -110,6 +125,41 @@ func (m *meshManager) view() MeshView {
 		s.Peers = append(s.Peers, v)
 	}
 	return s
+}
+
+const conflictReason = "本机路由冲突，自动重试"
+
+// suggestMappings finds a free range for every offer that collides with this
+// device's own networks or another peer's. Nothing is installed: the adapter
+// checks the full routing table after the user confirms.
+func (s *MeshView) suggestMappings(local []Candidate) {
+	busy := append([]Prefix{meshOverlay}, s.SharedAll...)
+	for _, c := range local {
+		busy = append(busy, c.CIDR)
+	}
+	for _, v := range s.Peers {
+		busy = append(busy, v.Shared...)
+		busy = append(busy, v.Offered...)
+		for _, m := range v.Mapped {
+			busy = append(busy, m.Local)
+		}
+	}
+	for i := range s.Peers {
+		v := &s.Peers[i]
+		for _, r := range v.Offered {
+			reason := v.RouteProblems[r.String()]
+			if !strings.HasPrefix(reason, "与") && reason != conflictReason {
+				continue
+			}
+			if alias, ok := freeRange(r, busy); ok {
+				if v.Suggested == nil {
+					v.Suggested = make(map[string]string)
+				}
+				v.Suggested[r.String()] = alias.String()
+				busy = append(busy, alias)
+			}
+		}
+	}
 }
 func (v *MeshPeerView) routeProblems(s MeshView, conflicts []Prefix) {
 	for _, r := range v.Accepted {
@@ -126,8 +176,8 @@ func (v *MeshPeerView) routeProblems(s MeshView, conflicts []Prefix) {
 			reason = "对方未共享"
 		case !s.VirtualReady:
 			reason = "虚拟网卡未就绪"
-		case slices.Contains(conflicts, r):
-			reason = "本机路由冲突，自动重试"
+		case slices.Contains(conflicts, localRoute(r, v.Mapped)):
+			reason = conflictReason
 		case s.Problem != "":
 			reason = "路由未安装，自动重试"
 		default:
@@ -144,6 +194,7 @@ func (m *meshManager) stop() {
 	if m.net != nil {
 		m.net.close()
 		m.net = nil
+		events.Info("网络已停止", "ip", m.c.Address)
 	}
 }
 
@@ -172,7 +223,6 @@ func (p *profile) setupMesh(dir string) {
 		return
 	}
 	if m.c.AutoStart {
-		p.restored = true
 		if err := p.upMesh(); err != nil {
 			m.problem = err.Error()
 		}
@@ -183,8 +233,10 @@ func (p *profile) upMesh() error {
 	if m.net != nil {
 		return nil
 	}
-	if err := p.checkMeshStart(); err != nil {
-		return err
+	if p.guard != nil {
+		if err := p.guard(); err != nil {
+			return err
+		}
 	}
 	open := m.open
 	if open == nil {
@@ -192,27 +244,18 @@ func (p *profile) upMesh() error {
 	}
 	n, e := open(m.c)
 	if e != nil {
+		if m.problem != e.Error() {
+			events.Error("网络启动失败", "error", e)
+		}
 		m.problem = e.Error()
 		return e
 	}
+	events.Info("网络已启动", "name", m.c.Name, "ip", m.c.Address, "devices", len(m.c.Peers))
 	m.net = n
 	m.problem = ""
+	p.retire()
 	if m.managed {
 		go p.watchGroup(n)
-	}
-	return nil
-}
-func (p *profile) checkMeshStart() error {
-	if p.d.open == nil {
-		return errors.New("请使用标准客户端启动多设备模式")
-	}
-	if p.guard != nil {
-		if e := p.guard(); e != nil {
-			return e
-		}
-	}
-	if p.d.Status().Phase != "idle" || p.saved.Code != "" {
-		return errors.New("请先断开已保存的双端网络，再启动多设备网络")
 	}
 	return nil
 }
@@ -228,26 +271,29 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 		return m.view(), nil
 	}
 	switch args[0] {
-	case "share", "unshare", "accept", "drop":
-		if len(args) == 4 {
+	case "share", "unshare", "accept", "drop", "map":
+		// The desktop appends the fingerprint it showed when asking.
+		if args[0] == "map" && len(args) == 5 || args[0] != "map" && len(args) == 4 {
 			if !m.managed || !slices.ContainsFunc(m.c.Peers, func(peer MeshPeer) bool {
-				return peer.Address.String() == args[1] && meshFingerprint(peer.Key) == args[3]
+				return peer.Address.String() == args[1] && meshFingerprint(peer.Key) == args[len(args)-1]
 			}) {
 				return MeshView{}, errors.New("设备身份已变更，请重新确认授权")
 			}
-			args = args[:3]
+			args = args[:len(args)-1]
 		}
 	}
 	if m.managed {
 		switch args[0] {
-		case "status", "up", "down", "autostart", "share", "unshare", "accept", "drop":
+		case "status", "up", "down", "autostart", "share", "unshare", "accept", "drop", "map":
 		default:
 			return MeshView{}, errors.New("当前设备由 Hub 管理，设备列表会自动同步")
 		}
 	}
 	switch args[0] {
 	case "status":
-		return m.view(), nil
+		v := m.view()
+		v.suggestMappings(candidates(meshOverlay))
+		return v, nil
 	case "preview":
 		if len(args) != 2 {
 			return MeshView{}, errors.New("请提供设备卡")
@@ -288,15 +334,18 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 		if len(args) == 3 {
 			if r, err := netip.ParsePrefix(args[2]); err == nil {
 				for _, peer := range m.view().Peers {
-					if slices.ContainsFunc(peer.Active, r.Overlaps) {
+					if slices.ContainsFunc(localRoutes(peer.Active, peer.Mapped), r.Overlaps) {
 						return MeshView{}, errors.New("不能转发已接入的网段，请先关闭接入")
 					}
 				}
 			}
 		}
-	case "accept":
-		if len(args) != 3 {
-			return MeshView{}, errors.New("请指定对端和网段")
+	case "accept", "map":
+		if args[0] == "map" && len(args) == 4 && args[3] == "off" {
+			break
+		}
+		if args[0] == "accept" && len(args) != 3 || args[0] == "map" && len(args) != 4 {
+			return MeshView{}, errors.New("请指定对端和网段，映射时还需提供本机使用的网段")
 		}
 		ip, e := netip.ParsePrefix(args[2])
 		if e != nil || !slices.ContainsFunc(m.view().Peers, func(v MeshPeerView) bool {
@@ -357,32 +406,33 @@ func (p *profile) dispatch(args []string) (any, error) {
 		defer p.mu.Unlock()
 		return p.meshCommand(args[1:])
 	}
-	if args[0] == "status" {
-		s := p.d.Status()
-		v := m.view()
-		s.Mesh = &v
-		return s, nil
-	}
-	if m.net != nil {
-		s := m.view()
-		switch args[0] {
-		case "peers":
-			return s.Peers, nil
-		case "probe":
-			return testMeshService(s, args)
-		case "ping":
-			if len(args) == 2 && s.VirtualReady {
-				for _, v := range s.Peers {
-					if v.Online && v.Address == args[1] {
-						return systemPeerPing(v.Address)
-					}
+	s := m.view()
+	switch args[0] {
+	case "status":
+		local := candidates(meshOverlay)
+		s.suggestMappings(local)
+		return State{Name: computerName(), Candidates: local, Mesh: &s}, nil
+	case "diagnose":
+		if len(args) != 1 {
+			return nil, errors.New("用法：x-net diagnose [文件]")
+		}
+		return diagnosis(State{Name: computerName(), Mesh: &s}, m.eventDir()), nil
+	case "peers":
+		return append([]MeshPeerView{}, s.Peers...), nil
+	case "probe":
+		return testMeshService(s, args)
+	case "ping":
+		if len(args) == 2 && s.VirtualReady {
+			for _, v := range s.Peers {
+				if v.Online && v.Address == args[1] {
+					return systemPeerPing(v.Address)
 				}
 			}
-			return nil, errors.New("请指定在线设备的虚拟 IP")
-		default:
-			return nil, errors.New("多设备模式运行中，请使用 mesh 命令或先停止多设备网络")
 		}
+		return nil, errors.New("请指定在线设备的虚拟 IP")
+	case "join", "share", "unshare", "accept", "drop", "disconnect":
+		return nil, errors.New("双端网络已移除，请改用 x-net mesh 命令，邀请码以 xni1. 开头")
 	}
-	return p.run(args)
+	return nil, errors.New("不支持的命令，请运行 x-net help 查看用法")
 }
 func (p *profile) closeMesh() { p.mesh.mu.Lock(); defer p.mesh.mu.Unlock(); p.mesh.stop() }

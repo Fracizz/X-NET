@@ -111,9 +111,13 @@ type recordingBackend struct {
 func (b *recordingBackend) Status() State                         { return b.state }
 func (b *recordingBackend) Preferences() Preferences              { return Preferences{} }
 func (b *recordingBackend) ServiceStatus() (ServiceStatus, error) { return ServiceStatus{}, nil }
-func (b *recordingBackend) Apply(args []string) error {
-	b.calls <- strings.Join(args, " ")
-	return nil
+func (b *recordingBackend) ServiceAction(action string) (ServiceStatus, error) {
+	b.calls <- "service " + action
+	return ServiceStatus{}, nil
+}
+func (b *recordingBackend) ExportDiagnostics() (string, error) {
+	b.calls <- "diagnose"
+	return "report.txt", nil
 }
 func (b *recordingBackend) CheckPeer(address string, fingerprint ...string) (PeerCheck, error) {
 	b.calls <- strings.Join(append([]string{"check", address}, fingerprint...), " ")
@@ -170,89 +174,9 @@ func (r *nativeRig) switchOn(label string) bool {
 	return info.Checked
 }
 
-func dualFixture() State {
-	home, vm, office, lab := netip.MustParsePrefix("192.168.23.0/24"), netip.MustParsePrefix("192.168.56.0/24"), netip.MustParsePrefix("192.168.252.0/24"), netip.MustParsePrefix("172.16.8.0/24")
-	return State{Phase: "online", VirtualReady: true, PeerReady: true, Name: "家里电脑", Address: "10.88.0.1", PeerName: "公司电脑", PeerAddress: "10.88.0.2",
-		Hub: "hub.example.com:16004", Overlay: "10.88.0.0/30", RTT: 12, Path: "direct", Shared: []Prefix{home}, Offered: []Prefix{office, lab}, Accepted: []Prefix{office}, Active: []Prefix{office},
-		Candidates: []Candidate{{CIDR: home, Interface: "以太网"}, {CIDR: vm, Interface: "VMnet8"}}}
-}
-
-// Grants change only after the dialog, and the switch keeps the real state.
-func TestNativeDualGrants(t *testing.T) {
-	r := newNativeRig(t, "overview", dualFixture(), 1120, 740)
-	nativeShot(t, r.v, "dual")
-	if !r.v.HasText("已连接到公司电脑") || !r.v.HasText("P2P 直连，延迟 12 ms") {
-		t.Fatal(r.v.Texts())
-	}
-	for label, want := range map[string]bool{"接入 192.168.252.0/24": true, "接入 172.16.8.0/24": false, "共享 192.168.23.0/24": true, "共享 192.168.56.0/24": false} {
-		if r.switchOn(label) != want {
-			t.Errorf("%s = %t, want %t", label, !want, want)
-		}
-	}
-	r.click("接入 192.168.252.0/24")
-	r.idle()
-	r.click("取消")
-	if !r.switchOn("接入 192.168.252.0/24") {
-		t.Fatal("cancelled change flipped the switch")
-	}
-	r.click("接入 192.168.252.0/24")
-	r.click("取消接入")
-	r.sent("drop 192.168.252.0/24")
-	r.click("接入 172.16.8.0/24")
-	r.idle()
-	r.click("确认接入")
-	r.sent("accept 172.16.8.0/24")
-	r.click("共享 192.168.56.0/24")
-	r.idle()
-	r.click("确认共享")
-	r.sent("share 192.168.56.0/24")
-	r.b.check = PeerCheck{TunnelMS: 12, PingOK: true}
-	r.click("测试连接")
-	r.sent("check 10.88.0.2")
-	if !strings.Contains(r.s.notice, "隧道正常（12 ms），系统 Ping 正常") || r.s.failed {
-		t.Fatal(r.s.notice)
-	}
-	r.click("复制 10.88.0.2")
-	if r.v.Clipboard() != "10.88.0.2" {
-		t.Fatal(r.v.Clipboard())
-	}
-	r.click("连接详情")
-	if !r.v.HasText("hub.example.com:16004") {
-		t.Fatal(r.v.Texts())
-	}
-	r.click("断开")
-	r.idle()
-	r.click("断开网络")
-	r.sent("disconnect")
-}
-
-func TestNativeDualStates(t *testing.T) {
-	for phase, want := range map[string]string{"connecting": "正在连接 Hub", "waiting": "等待另一台电脑加入", "verifying": "正在建立加密隧道", "retry": "连接中断，正在重连", "denied": "邀请码已失效"} {
-		st := dualFixture()
-		st.Phase, st.PeerReady, st.PeerName = phase, false, ""
-		r := newNativeRig(t, "overview", st, 860, 590)
-		nativeShot(t, r.v, "dual-"+phase)
-		if !r.v.HasText(want) || r.v.HasText("测试连接") {
-			t.Errorf("%s: %v", phase, r.v.Texts())
-		}
-		if phase == "denied" {
-			r.click("更换邀请码")
-			nativeShot(t, r.v, "join")
-			r.click("取消")
-			r.idle()
-		}
-		// Withdrawing a saved grant stays possible, adding one does not.
-		for label, disabled := range map[string]bool{"接入 192.168.252.0/24": false, "接入 172.16.8.0/24": true} {
-			if info, ok := r.v.AccessByRole(ui.RoleSwitch, label); !ok || info.Disabled != disabled {
-				t.Errorf("%s: %s present=%t disabled=%t", phase, label, ok, info.Disabled)
-			}
-		}
-	}
-}
-
 func meshFixture() State {
 	office, nas := netip.MustParsePrefix("192.168.252.0/24"), netip.MustParsePrefix("192.168.23.42/32")
-	return State{Phase: "idle", Name: "家里电脑", Mesh: &MeshView{Running: true, VirtualReady: true, Name: "家里电脑", Address: "10.89.0.1", Listen: ":16007", Fingerprint: "839375b79b93e4cd3b714ad6",
+	return State{Name: "家里电脑", Mesh: &MeshView{Running: true, VirtualReady: true, Name: "家里电脑", Address: "10.89.0.1", Listen: ":16007", Fingerprint: "839375b79b93e4cd3b714ad6",
 		Peers: []MeshPeerView{
 			{Name: "公司电脑", Address: "10.89.0.2", Path: "direct", Online: true, Offered: []Prefix{office}, Accepted: []Prefix{office}, Active: []Prefix{office}, Fingerprint: "26ff80b9e9bc51f26a66e912"},
 			{Name: strings.Repeat("长名称设备", 6), Address: "10.89.0.3", Path: "relay", Online: true, Shared: []Prefix{nas}, Fingerprint: "36ff80b9e9bc51f26a66e912"},
@@ -337,12 +261,112 @@ func TestNativeResumeMesh(t *testing.T) {
 	if !r.v.HasText("还没有添加设备") {
 		t.Fatal(r.v.Texts())
 	}
-	r = newNativeRig(t, "network", State{Phase: "idle", Candidates: dualFixture().Candidates}, 860, 590)
-	nativeShot(t, r.v, "network-idle")
-	r.click("去连接")
-	if r.s.page != "overview" {
-		t.Fatal(r.s.page)
+}
+
+// Both networks use 192.168.252.0/24. The device offers to reach the remote
+// one under a free range, and the change stays editable.
+func TestNativeMappedRoute(t *testing.T) {
+	const cidr, alias = "192.168.252.0/24", "10.201.252.0/24"
+	st := meshFixture()
+	st.Mesh.Managed = true
+	p := &st.Mesh.Peers[0]
+	p.Active, p.RouteProblems, p.Suggested = nil, map[string]string{cidr: conflictReason}, map[string]string{cidr: alias}
+	r := newNativeRig(t, "overview", st, 860, 590)
+	nativeShot(t, r.v, "map-conflict")
+	r.click("换个网段访问")
+	r.idle()
+	if r.s.modal.fields[0].Value != alias || !r.v.HasText("192.168.252.17 改用 10.201.252.17") {
+		t.Fatal(r.v.Texts())
 	}
-	r = newNativeRig(t, "network", dualFixture(), 1120, 740)
-	nativeShot(t, r.v, "network")
+	nativeShot(t, r.v, "map-dialog")
+	r.click("保存映射")
+	r.sent("mesh map 10.89.0.2 " + cidr + " " + alias + " " + p.Fingerprint)
+	p.Active, p.RouteProblems, p.Suggested = p.Offered, nil, nil
+	p.Mapped = []Mapping{{netip.MustParsePrefix(cidr), netip.MustParsePrefix(alias)}}
+	r.v.Frame()
+	nativeShot(t, r.v, "mapped")
+	if !r.v.HasText("访问 "+alias) || r.v.HasText("换个网段访问") {
+		t.Fatal(r.v.Texts())
+	}
+	r.click("验证服务")
+	if !strings.Contains(r.s.modal.description, alias) || r.s.modal.fields[0].Placeholder != "10.201.252.0" {
+		t.Fatal("service test uses an unreachable range")
+	}
+	r.click("取消")
+	r.click("更改映射")
+	r.s.modal.fields[0].Value = ""
+	r.v.Frame()
+	r.click("保存映射")
+	r.sent("mesh map 10.89.0.2 " + cidr + " off " + p.Fingerprint)
+}
+
+// People who used the two-device mode learn why it is gone and what to do.
+func TestNativeRetiredTwoDeviceMode(t *testing.T) {
+	r := newNativeRig(t, "overview", State{Name: "家里电脑"}, 860, 590)
+	r.s.prefs.Retired = true
+	r.v.Frame()
+	nativeShot(t, r.v, "retired")
+	if !r.v.HasText("旧版双端网络已移除") || !r.v.HasText("粘贴并加入") {
+		t.Fatal(r.v.Texts())
+	}
+	r.s.prefs.Retired = false
+	r.s.service = ServiceStatus{State: "运行中", Installed: true, Running: true}
+	r.v.Frame()
+	nativeShot(t, r.v, "retired-service")
+	if r.v.HasText("粘贴并加入") || !r.v.HasText("开机服务尚未卸载") {
+		t.Fatal(r.v.Texts())
+	}
+	r.click("前往设置卸载")
+	r.click("卸载服务")
+	r.idle()
+	if !r.v.HasText("卸载旧版服务？") {
+		t.Fatal(r.v.Texts())
+	}
+}
+
+// The device list says why traffic is relayed, and only then.
+func TestNativePathReason(t *testing.T) {
+	st := meshFixture()
+	st.Mesh.Peers[1].PathReason = "对方未获取到公网地址，请在对方设备上查看原因"
+	r := newNativeRig(t, "overview", st, 860, 590)
+	nativeShot(t, r.v, "path-reason")
+	if !r.v.HasText("未直连：对方未获取到公网地址，请在对方设备上查看原因") {
+		t.Fatal(r.v.Texts())
+	}
+	r.s.state.Mesh.Peers[1].PathReason = ""
+	r.v.Frame()
+	if strings.Contains(strings.Join(r.v.Texts(), " "), "未直连") {
+		t.Fatal(r.v.Texts())
+	}
+}
+
+func TestNativeServiceUpgrade(t *testing.T) {
+	st := meshFixture()
+	st.Mesh.Managed, st.Version = true, appVersion
+	r := newNativeRig(t, "settings", st, 860, 900)
+	r.s.service = ServiceStatus{State: "运行中", Installed: true, Running: true, Mesh: true}
+	r.v.Frame()
+	if _, ok := r.v.AccessByRole(ui.RoleButton, "升级服务"); ok {
+		t.Fatal("upgrade offered for the same version")
+	}
+	r.s.state.Version = "0.6.9"
+	r.v.Frame()
+	nativeShot(t, r.v, "service-upgrade")
+	r.click("升级服务")
+	r.idle()
+	if !strings.Contains(r.s.modal.description, "0.6.9 更换为 "+appVersion) {
+		t.Fatal(r.s.modal.description)
+	}
+	r.click("升级服务")
+	r.sent("service upgrade")
+}
+
+func TestNativeDiagnostics(t *testing.T) {
+	r := newNativeRig(t, "settings", State{}, 860, 1100)
+	nativeShot(t, r.v, "diagnose")
+	r.click("导出诊断信息")
+	r.sent("diagnose")
+	if !r.v.HasText("已保存到 report.txt") {
+		t.Fatal(r.v.Texts())
+	}
 }

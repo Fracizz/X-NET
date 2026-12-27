@@ -19,7 +19,7 @@ func TestNativeGroupJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, page := range []string{"button", "field"} {
-		r := newNativeRig(t, "overview", State{Phase: "idle", Name: computerName()}, 860, 590)
+		r := newNativeRig(t, "overview", State{Name: computerName()}, 860, 590)
 		code := h.AdminCode()
 		if page == "field" {
 			code = relay.GroupPrefix + code[5:]
@@ -91,7 +91,7 @@ func TestNativeGroupMembers(t *testing.T) {
 	r = newNativeRig(t, "overview", st, 860, 590)
 	r.click("启动网络")
 	r.sent("mesh up")
-	r.s.hub = &relay.Management{GroupEnabled: true, TimedEnrollment: true, GroupAdmin: true, LastSeen: map[string]int64{"10.89.0.1": 1800000000}, Host: "hub.example.com:16004", Overlay: "10.88.0.0/30", Members: []relay.Member{{Name: "家里主机", Address: netip.MustParseAddr("10.89.0.1")}}, Slots: [2]relay.SlotStatus{{Slot: "A", Address: "10.88.0.1"}, {Slot: "B", Address: "10.88.0.2"}}}
+	r.s.hub = &relay.Management{GroupEnabled: true, TimedEnrollment: true, GroupAdmin: true, LastSeen: map[string]int64{"10.89.0.1": 1800000000}, Host: "hub.example.com:16004", Members: []relay.Member{{Name: "家里主机", Address: netip.MustParseAddr("10.89.0.1")}}}
 	r.openHub()
 	nativeShot(t, r.v, "group-admin")
 	if !r.v.HasText("已加入 1 / 17 台设备") || !r.v.HasText("hub.example.com:16004") || r.v.HasText("设备 A") || r.v.HasText("设备 B") || r.v.HasText("10.88.0.0/30") {
@@ -110,7 +110,7 @@ func TestNativeGroupMembers(t *testing.T) {
 
 func (b *recordingBackend) HubAction(_ context.Context, action string) (relay.Management, error) {
 	b.calls <- "hub " + action
-	m := relay.Management{Slots: [2]relay.SlotStatus{{Slot: "A"}, {Slot: "B"}}, GroupEnabled: true, TimedEnrollment: true, GroupAdmin: true, Members: []relay.Member{{Name: "家里主机", Address: netip.MustParseAddr("10.89.0.1")}}}
+	m := relay.Management{GroupEnabled: true, TimedEnrollment: true, GroupAdmin: true, Members: []relay.Member{{Name: "家里主机", Address: netip.MustParseAddr("10.89.0.1")}}}
 	return m, nil
 }
 
@@ -119,7 +119,7 @@ func (b *recordingBackend) HubDevice(ctx context.Context, action string) (relay.
 	if b.fleet != nil {
 		return *b.fleet, nil
 	}
-	return relay.Management{Host: "hub.example.com:16004", Slots: [2]relay.SlotStatus{{Slot: "A"}, {Slot: "B"}}, TimedEnrollment: true, GroupEnabled: true, Promotion: true, Invitations: []relay.Invitation{{ID: "1234567890abcdef", Remaining: 1, Expires: time.Now().Unix() + 300}}, Invite: "xni1.test"}, nil
+	return relay.Management{Host: "hub.example.com:16004", TimedEnrollment: true, GroupEnabled: true, Promotion: true, Invitations: []relay.Invitation{{ID: "1234567890abcdef", Remaining: 1, Expires: time.Now().Unix() + 300}}, Invite: "xni1.test"}, nil
 }
 
 // openHub reaches the page that is kept away from everyday navigation.
@@ -150,7 +150,7 @@ func adminFixture() (State, *relay.Management) {
 	m := st.Mesh
 	m.Managed, m.Admin = true, true
 	m.Relays = []MeshRelayView{{Host: "hub.example.com:16004", Online: true}}
-	fleet := &relay.Management{Host: "hub.example.com:16004", Slots: [2]relay.SlotStatus{{Slot: "A"}, {Slot: "B"}}, GroupEnabled: true, TimedEnrollment: true, GroupAdmin: true, Promotion: true, LastSeen: map[string]int64{}}
+	fleet := &relay.Management{Host: "hub.example.com:16004", GroupEnabled: true, TimedEnrollment: true, GroupAdmin: true, Promotion: true, LastSeen: map[string]int64{}}
 	add := func(name, address string, key byte, admin bool) string {
 		v := relay.Member{Name: name, Address: netip.MustParseAddr(address), Key: [32]byte{key}, Admin: admin}
 		fleet.Members = append(fleet.Members, v)
@@ -325,9 +325,6 @@ func TestNativeMeshService(t *testing.T) {
 	st, _ := adminFixture()
 	r := newNativeRig(t, "settings", st, 860, 590)
 	r.v.Frame()
-	if info, ok := r.v.AccessByRole(ui.RoleSwitch, "记住网段授权"); ok {
-		t.Fatal("A/B settings shown without A/B network", info)
-	}
 	r.s.service = ServiceStatus{State: "未安装"}
 	r.v.Frame()
 	nativeShot(t, r.v, "service-offer")
@@ -345,7 +342,7 @@ func TestNativeMeshService(t *testing.T) {
 		t.Fatal(r.v.Texts())
 	}
 	// An unreachable service must not look like a device without a network.
-	r.s.state = State{Phase: "idle", Problem: "无法连接开机服务"}
+	r.s.state = State{Problem: "无法连接开机服务"}
 	r.v.Frame()
 	if r.v.HasText("粘贴并加入") || !r.v.HasText("无法连接开机服务") {
 		t.Fatal(r.v.Texts())

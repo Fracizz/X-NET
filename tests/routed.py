@@ -3,12 +3,13 @@
 Seven temporary network namespaces (nine with NAT), no host routes or named namespaces.
 Only the simulated LAN routers have IP forwarding. Clients have no direct
 links to the service hosts on either LAN.
-Requires the same privileges as tests/netns.py plus sysctl, no Agent CLI X.
+Both clients join one Hub network. Requires the same privileges as
+tests/netns.py plus sysctl, no Agent CLI X.
 Set XNET_TEST_ICMP=1 to require ICMP to routed and mapped target addresses.
 Set XNET_TEST_DIRECT=1 to attach an A-B link and test P2P and fallback.
-Set XNET_TEST_NAT=1 for independent user-mode NATs and a private STUN
-server instead of a direct A-B link. Requires slirp4netns 1.3 on PATH.
-Set XNET_TEST_PIPE to a "go test -c" binary to test desktop grant restore.
+Set XNET_TEST_NAT=1 for independent user-mode NATs and the Hub's own address
+discovery instead of a direct A-B link. Requires slirp4netns 1.3 on PATH.
+Set XNET_TEST_PIPE to a "go test -c" binary to set the mapping on the desktop.
 """
 
 import json
@@ -32,7 +33,6 @@ def run(binary, base, cleanup):
     wan = "ga" if nat else "a"
     uplink = wan + "-hub"
     peerlink = "ga-gb" if nat else "a-b"
-    stun = HUB + ":16005"
     test_pipe = os.getenv("XNET_TEST_PIPE")
     daemons = {}
 
@@ -65,7 +65,7 @@ def run(binary, base, cleanup):
         return proc
 
     def wait(read, predicate, process=None):
-        deadline = time.monotonic() + 18
+        deadline = time.monotonic() + 40
         while True:
             value = read()
             if predicate(value):
@@ -80,10 +80,21 @@ def run(binary, base, cleanup):
     def cli(node, *args, data=""):
         return cmd(node, binary, *args, data=data)
 
-    def online(node, predicate=lambda s: True):
-        return wait(lambda: json.loads(cli(node, "status")),
-                    lambda s: s["Phase"] == "online" and s["VirtualReady"]
-                    and s["PeerReady"] and predicate(s))
+    def mesh(node, action, *args):
+        """Change what node grants to, or takes from, the other client."""
+        cli(node, "mesh", action, addresses["b" if node == "a" else "a"], *args)
+
+    def online(node, predicate=lambda p: True):
+        """Wait for the other client and return the state with it as Peer."""
+        def read():
+            state = json.loads(cli(node, "status"))
+            peers = state["Mesh"]["Peers"] or [{}]
+            state["Peer"] = {k: peers[0].get(k) or [] for k in ("Offered", "Accepted", "Active")} | {
+                k: peers[0].get(k) for k in ("Online", "Path", "PathReason")} | {
+                k: peers[0].get(k) or {} for k in ("Suggested", "RouteProblems")}
+            return state
+        return wait(read, lambda s: s["Mesh"]["VirtualReady"] and s["Peer"]["Online"]
+                    and predicate(s["Peer"]))
 
     def routes(node):
         return sorted(ip(node, "-4", "route", "show", "table", "all").splitlines())
@@ -129,11 +140,7 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
 """, target, str(PORT))
 
     def daemon(node):
-        if test_pipe:
-            proc = service(node, "env", "XNET_PROFILE_TEST=1", test_pipe,
-                           "-test.run=^TestProfileDaemon$", ready=True)
-        else:
-            proc = service(node, binary, "daemon")
+        proc = service(node, binary, "daemon")
         wait(lambda: (base / node / ".ipc" / "ctl").is_socket(), bool, proc)
         daemons[node] = proc
 
@@ -148,13 +155,13 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
         for node in ("a", "b"):
             online(node, lambda s: s["Path"] == path)
 
-    def screenshot(node, mode):
+    def desktop(node, mode):
         argv, env = command(node, test_pipe, "-test.run=^TestLiveNative$")
-        env.update(XNET_NATIVE_SHOTS=os.environ["XNET_SCREENSHOTS"], XNET_NATIVE_MODE=mode)
+        env.update(XNET_NATIVE_SHOTS=os.getenv("XNET_SCREENSHOTS", ""), XNET_NATIVE_MODE=mode)
         subprocess.run(argv, env=env, input="", text=True, check=True, timeout=30)
 
     def activated(node, prefix, mapped=None):
-        state = online(node, lambda s: s["Active"] == [prefix])
+        state = online(node, lambda p: p["Active"] == [prefix])
         assert not any(c["CIDR"] == (mapped or prefix) or c["Interface"] == "X-Net"
                        for c in state["Candidates"]), "tunnel route advertised for re-sharing"
 
@@ -220,8 +227,6 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
         pair("ga", "gb", "198.19.1.1", "198.19.1.2")
         ip("ga", "route", "add", "198.18.2.2/32", "via", "198.19.1.2")
         ip("gb", "route", "add", "198.18.1.2/32", "via", "198.19.1.1")
-        srv = service("hub", binary, "stun", "-listen", stun)
-        wait(lambda: cmd("hub", "ss", "-H", "-lnu"), lambda s: stun in s, srv)
     elif direct:
         pair("a", "b", "172.20.3.1", "172.20.3.2")
     baseline = {n: routes(n) for n in ("a", "b")}
@@ -231,23 +236,39 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
 
     endpoint = HUB + ":16004"
     args = ["hub", "-host", endpoint, "-listen", endpoint, "-data", str(base / "hub.json")]
-    codes = [line.split()[1] for line in cli("hub", *args, "-codes").splitlines()]
-    hub = service("hub", binary, *args)
+    admin = cli("hub", *args, "-admin-code")
+    hub = service("hub", binary, *args, *(["-stun", "off"] if nat else []))
     wait(lambda: cmd("hub", "ss", "-H", "-lnt"), lambda s: endpoint in s, hub)
-    for node, name, code in zip(("a", "b"), ("home", "office"), codes, strict=True):
+    addresses = {}
+    for node in ("a", "b"):
         daemon(node)
-        cli(node, "join", name, "-", data=code)
+        code = cli("a", "mesh", "invite") if addresses else admin
+        addresses[node] = json.loads(cli(node, "mesh", "join", "-", data=code))["Address"]
     online("a")
+    if nat:
+        # Without address discovery both sides say what is missing. Once the
+        # Hub provides it they connect directly without being restarted.
+        for node in ("a", "b"):
+            online(node, lambda p: p["Path"] == "relay" and HUB + ":16005" in (p["PathReason"] or ""))
+        stop(hub)
+        hub = service("hub", binary, *args)
+        wait(lambda: cmd("hub", "ss", "-H", "-lntu"), lambda s: endpoint in s and HUB + ":16005" in s, hub)
+        for node in ("a", "b"):
+            assert not online(node, lambda p: p["Path"] == "direct")["Peer"]["PathReason"]
+        print("PASS: missing address discovery is reported, then used once the Hub provides it", flush=True)
     candidates = online("b")["Candidates"]
     assert any(c["CIDR"] == prefix and c["Gateway"] == "192.168.10.1"
                and c["Interface"] == "b-rb" for c in candidates), candidates
     assert any(c["CIDR"] == "192.168.10.0/24" and not c.get("Gateway") for c in candidates)
     print("PASS: office discovered 192.168.10.0/24 and 192.168.252.0/24 via 192.168.10.1", flush=True)
 
-    cli("b", "share", prefix)
-    online("a", lambda s: s["Offered"] == [prefix])
+    # A withdrawn acceptance holds even before the first offer arrives.
+    mesh("b", "share", prefix)
+    activated("a", prefix)
+    mesh("a", "drop", prefix)
+    online("a", lambda s: s["Offered"] == [prefix] and not s["Active"])
     isolated("a", dst)
-    cli("a", "accept", prefix)
+    mesh("a", "accept", prefix)
     activated("a", prefix)
     online("b")
     if direct:
@@ -260,8 +281,6 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
             sockets = cmd("g" + client, "ss", "-H", "-n", "-u", "-a")
             assert external + ":" in sockets, sockets
         print("PASS: independent UDP mappings on both NATs, no private route between clients", flush=True)
-    if test_pipe and os.getenv("XNET_SCREENSHOTS"):
-        screenshot("b", "office")
     assert "dev X-Net" in ip("a", "route", "get", dst)
     assert "via 192.168.10.1" in ip("b", "route", "get", dst)
     for node, path in (("b", "local"), ("a", "tunnel")):
@@ -287,12 +306,13 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
         exchange("a", dst, office, uplink)
         ip(wan, "link", "set", peerlink, "up")
         mode = "two user-mode NATs + STUN" if nat else "shared LAN"
+        report = base / "report.txt"
+        assert cli("a", "diagnose", str(report)) == str(report)
+        text = report.read_text()
+        assert "path=direct" in text and "path=relay" in text and "xna1." not in text, text[-3000:]
         print(f"PASS: direct P2P ({mode}), loss of direct link, relay fallback with TCP/UDP", flush=True)
 
-    cli("a", "share", reverse)
-    online("b", lambda s: s["Offered"] == [reverse])
-    isolated("b", nas)
-    cli("b", "accept", reverse)
+    mesh("a", "share", reverse)
     activated("b", reverse)
     activated("a", prefix)
     exchange("b", nas, home)
@@ -300,18 +320,17 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
     exchange("a", dst, office)
     print(f"PASS: simultaneous grants, reverse /32 office -> {nas} TCP/UDP source {home}", flush=True)
 
-    if test_pipe:
-        restart()
-        activated("a", prefix)
-        activated("b", reverse)
-        exchange("a", dst, office)
-        exchange("b", nas, home)
-        print("PASS: both profile daemons restarted, bidirectional grants restored", flush=True)
+    restart()
+    activated("a", prefix)
+    activated("b", reverse)
+    exchange("a", dst, office)
+    exchange("b", nas, home)
+    print("PASS: both clients restarted, bidirectional grants restored", flush=True)
 
     # A different host at home now uses the exact same IP as the office server.
     # The echoed client IP distinguishes real home traffic from office traffic.
     alias, mapped = "10.201.252.17", "10.201.252.0/24"
-    cli("a", "drop", prefix)
+    mesh("a", "drop", prefix)
     online("a", lambda s: not s["Active"])
     isolated("a", dst)
     ip("nas", "address", "add", dst + "/32", "dev", "lo")
@@ -319,12 +338,16 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
     ip("a", "route", "add", prefix, "via", "192.168.1.1")
     service("nas", sys.executable, HELPER, "--echo", dst, ready=True)
     exchange("a", dst, home)
+    mesh("a", "accept", prefix)
+    online("a", lambda s: "冲突" in s["RouteProblems"].get(prefix, "")
+           and s["Suggested"] == {prefix: mapped} and not s["Active"])
+    exchange("a", dst, home)
     isolated("a", alias)
-    if test_pipe and os.getenv("XNET_SCREENSHOTS"):
-        screenshot("a", "mapped")
+    if test_pipe:
+        desktop("a", "mapped")
     else:
-        cli("a", "accept", prefix, mapped)
-    for cycle in range(2 if test_pipe else 1):
+        mesh("a", "map", prefix, mapped)
+    for cycle in range(2):
         if cycle:
             restart()
         activated("a", prefix, mapped)
@@ -335,10 +358,13 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
         exchange("a", alias, office)
         check_ping("a", alias)
         exchange("b", nas, home)
+        for port, reachable in ((PORT, True), (PORT + 1, False)):
+            result = json.loads(cli("a", "probe", alias, str(port)))
+            assert result["Path"] == "tunnel" and result["Reachable"] == reachable, result
     print(f"PASS: home {dst} and office {alias} -> {dst}, verified by source address"
-          + (" before and after restart" if test_pipe else ""), flush=True)
+          " before and after restart", flush=True)
 
-    cli("b", "unshare", prefix)
+    mesh("b", "unshare", prefix)
     online("a", lambda s: not s["Active"] and not s["Offered"])
     isolated("a", alias)
     exchange("a", dst, home)
@@ -346,23 +372,23 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
     isolated("a", dst)
     activated("b", reverse)
     exchange("b", nas, home)
-    cli("b", "drop", reverse)
+    mesh("b", "drop", reverse)
     online("b", lambda s: not s["Active"] and s["Offered"] == [reverse])
     isolated("b", nas)
     print("PASS: unshare removes forward access only, drop removes reverse access", flush=True)
 
-    if test_pipe:
-        restart()
-        online("a", lambda s: not s["Active"] and not s["Offered"])
-        online("b", lambda s: not s["Active"] and not s["Accepted"])
-        isolated("a", alias)
-        isolated("b", nas)
-        print("PASS: revoked and dropped grants remain inactive after restart", flush=True)
+    restart()
+    online("a", lambda s: not s["Active"] and not s["Offered"])
+    online("b", lambda s: s["Offered"] == [reverse] and not s["Active"] and not s["Accepted"])
+    isolated("a", alias)
+    isolated("b", nas)
+    print("PASS: revoked and dropped grants remain inactive after restart", flush=True)
 
     # Common office case: no explicit remote subnet in the route table.
     # Only the default router knows how to reach the server. Discovering the
     # default must never turn it into an implicit all-network grant.
-    cli("a", "drop", prefix)
+    mesh("a", "map", prefix, "off")
+    mesh("a", "drop", prefix)
     online("a", lambda s: not s["Accepted"])
     ip("b", "route", "del", prefix, "via", "192.168.10.1")
     ip("b", "route", "add", "default", "via", "192.168.10.1")
@@ -371,14 +397,12 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
     candidates = online("b")["Candidates"]
     assert not any(c["CIDR"] in [prefix, "0.0.0.0/0"] for c in candidates)
     host = dst + "/32"
-    cli("b", "share", host)
-    online("a", lambda s: s["Offered"] == [host])
-    cli("a", "accept", host)
+    mesh("b", "share", host)
     activated("a", host)
     online("b")
     exchange("a", dst, office)
     isolated("a", "192.168.252.18")
-    cli("b", "unshare", host)
+    mesh("b", "unshare", host)
     online("a", lambda s: not s["Active"])
     isolated("a", dst)
     ip("b", "route", "del", "default", "via", "192.168.10.1")
@@ -386,8 +410,8 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
     print("PASS: default-only office gateway, manual host grant, adjacent IP excluded", flush=True)
 
     for node in baseline:
-        cli(node, "disconnect")
-        assert routes(node) == baseline[node], f"{node} routes changed after disconnect"
+        cli(node, "mesh", "leave")
+        assert routes(node) == baseline[node], f"{node} routes changed after leaving"
     print("PASS: both original routing tables restored", flush=True)
 
 

@@ -43,7 +43,6 @@ func requireCleanAdapters(t *testing.T) {
 func TestWintunReplace(t *testing.T) {
 	requireCleanAdapters(t)
 	local := netip.MustParseAddr("10.89.0.250")
-	overlay := netip.MustParsePrefix("10.89.0.0/24")
 	for i, routes := range [][]netip.Prefix{{overlay}, {overlay, netip.MustParsePrefix("192.168.77.0/24")}, {overlay}} {
 		start := time.Now()
 		a, err := OpenMesh(local, routes, func([]byte) {})
@@ -81,7 +80,7 @@ func TestWintunDisconnected(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer old.Close()
-	a, err := OpenMesh(netip.MustParseAddr("10.89.0.250"), []netip.Prefix{netip.MustParsePrefix("10.89.0.0/24")}, func([]byte) {})
+	a, err := OpenMesh(netip.MustParseAddr("10.89.0.250"), []netip.Prefix{overlay}, func([]byte) {})
 	if err != nil {
 		t.Fatal(err)
 	}

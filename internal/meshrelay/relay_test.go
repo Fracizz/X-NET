@@ -176,6 +176,9 @@ func TestRoutingReconnectAndClose(t *testing.T) {
 	}
 	ready := func() bool { return clients[0].Online() && clients[1].Online() && clients[2].Online() }
 	waitFor(t, ready)
+	if ip := clients[0].Remote(); !ip.IsLoopback() || clients[0].Problem() != "" {
+		t.Fatal(ip, clients[0].Problem())
+	}
 	send := func() {
 		t.Helper()
 		var wg sync.WaitGroup
@@ -209,6 +212,7 @@ func TestRoutingReconnectAndClose(t *testing.T) {
 	send()
 	stop()
 	waitFor(t, func() bool { return !clients[0].Online() && !clients[1].Online() && !clients[2].Online() })
+	waitFor(t, func() bool { return clients[0].Problem() != "" })
 	startServer(t, cred.Host, id)
 	waitFor(t, ready)
 	send()

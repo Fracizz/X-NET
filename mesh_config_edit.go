@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"net/netip"
 	"slices"
@@ -120,15 +121,15 @@ func (c *MeshConfig) edit(args []string) error {
 			if p.Address != peer.Address {
 				return errors.New("该公钥已绑定不同虚拟 IP，请先移除原设备")
 			}
-			peer.Shared, peer.Accepted, peer.Dropped = p.Shared, p.Accepted, p.Dropped
+			peer.Shared, peer.Accepted, peer.Dropped, peer.Mapped = p.Shared, p.Accepted, p.Dropped, p.Mapped
 			c.Peers[i] = peer
 			return nil
 		}
 		c.Peers = append(c.Peers, peer)
 		return nil
-	case "remove", "share", "unshare", "accept", "drop":
+	case "remove", "share", "unshare", "accept", "drop", "map":
 		remove := args[0] == "remove"
-		if remove && len(args) != 2 || !remove && len(args) != 3 {
+		if want := map[string]int{"remove": 2, "map": 4}[args[0]]; len(args) != cmp.Or(want, 3) {
 			return errors.New("请指定对端虚拟 IP，修改授权时需提供网段")
 		}
 		if args[1] == "all" && (args[0] == "share" || args[0] == "unshare") {
@@ -160,10 +161,27 @@ func (c *MeshConfig) edit(args []string) error {
 		case "accept", "drop":
 			peer.Accepted = setMeshPrefix(peer.Accepted, prefix, args[0] == "accept")
 			peer.Dropped = setMeshPrefix(peer.Dropped, prefix, args[0] == "drop")
+		case "map":
+			return peer.mapRoute(prefix, args[3])
 		}
 		return nil
 	}
 	return errors.New("组网配置指令或参数错误")
+}
+
+func (p *MeshPeer) mapRoute(remote Prefix, local string) error {
+	mapped := slices.DeleteFunc(slices.Clone(p.Mapped), func(m Mapping) bool { return m.Remote == remote })
+	if local != "off" {
+		alias, err := netip.ParsePrefix(local)
+		if err != nil {
+			return errors.New("请提供映射网段，例如 10.201.252.0/24")
+		}
+		mapped = append(mapped, Mapping{remote, alias})
+	}
+	if p.Mapped = mapped; len(mapped) == 0 {
+		p.Mapped = nil
+	}
+	return nil
 }
 
 // shareAll replaces narrower grants that the new range already covers.

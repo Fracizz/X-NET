@@ -15,12 +15,16 @@ const (
 	mtu  = 1280
 )
 
+var overlay = netip.MustParsePrefix("10.89.0.0/24")
+
 var private = [...]netip.Prefix{
 	netip.MustParsePrefix("10.0.0.0/8"),
 	netip.MustParsePrefix("172.16.0.0/12"),
 	netip.MustParsePrefix("192.168.0.0/16"),
 }
 
+// privateRoute also checks the prefix length. IsPrivate alone matches a
+// non-private supernet that starts at a private address.
 func privateRoute(p netip.Prefix) bool {
 	for _, block := range private {
 		if p.Bits() >= block.Bits() && block.Contains(p.Addr()) {
@@ -28,12 +32,6 @@ func privateRoute(p netip.Prefix) bool {
 		}
 	}
 	return false
-}
-
-// Validate before touching the OS. IsPrivate alone also matches a non-private
-// supernet starting at a private address, so check the prefix length too.
-func validate(local netip.Addr, routes, existing []netip.Prefix) error {
-	return validateMode(local, routes, existing, false)
 }
 
 // MeshConflicts lists only optional LAN routes. An overlay conflict remains fatal.
@@ -52,31 +50,15 @@ func blocks(current, p netip.Prefix) bool {
 	return current.Bits() > 0 && current.Overlaps(p) && (current.Bits() >= p.Bits() || current.Bits() > 16)
 }
 
+// validate runs before touching the OS. routes starts with the overlay.
 // existing also contains the next hop of every route as a /32, so a tunnel
 // route never captures the gateway that carries the physical connection.
-func validateMode(local netip.Addr, routes, existing []netip.Prefix, mesh bool) error {
+func validate(local netip.Addr, routes, existing []netip.Prefix) error {
 	if !local.Is4() || !local.IsPrivate() {
 		return errors.New("本机虚拟地址必须是 IPv4 私有地址")
 	}
-	overlay := netip.PrefixFrom(local, 30).Masked()
-	if mesh {
-		overlay = netip.MustParsePrefix("10.89.0.0/24")
-		if !overlay.Contains(local) || local.As4()[3] == 0 || local.As4()[3] == 255 || len(routes) == 0 || routes[0] != overlay {
-			return errors.New("多设备网卡地址或路由无效")
-		}
-	} else {
-		first := overlay.Addr().Next()
-		second := first.Next()
-		if local != first && local != second {
-			return errors.New("本机虚拟地址必须是 /30 中的主机地址")
-		}
-		peer := first
-		if local == first {
-			peer = second
-		}
-		if len(routes) == 0 || routes[0] != netip.PrefixFrom(peer, 32) {
-			return fmt.Errorf("首条路由必须为对端虚拟地址 %s/32", peer)
-		}
+	if !overlay.Contains(local) || local.As4()[3] == 0 || local.As4()[3] == 255 || len(routes) == 0 || routes[0] != overlay {
+		return errors.New("多设备网卡地址或路由无效")
 	}
 	var conflicts MeshConflicts
 	for i, p := range routes {
@@ -96,7 +78,7 @@ func validateMode(local netip.Addr, routes, existing []netip.Prefix, mesh bool) 
 				return fmt.Errorf("虚拟网段 %v 与本机路由 %v 冲突", overlay, current)
 			}
 			if blocks(current, p) {
-				if mesh && i > 0 {
+				if i > 0 {
 					conflicts = append(conflicts, p)
 					break
 				}
@@ -128,20 +110,14 @@ type Adapter struct {
 	closed   bool
 }
 
-// Open creates a temporary interface. routes starts with the peer /32, then
-// any accepted remote LANs. send must consume or copy each packet
-// before returning. Overlapping route requests fail without changing the OS.
-func Open(local netip.Addr, routes []netip.Prefix, send func([]byte)) (*Adapter, error) {
-	return attach(local, routes, send, false)
-}
+// OpenMesh creates a temporary interface. routes starts with the overlay, then
+// any accepted remote LANs. send must consume or copy each packet before
+// returning. Overlapping route requests fail without changing the OS.
 func OpenMesh(local netip.Addr, routes []netip.Prefix, send func([]byte)) (*Adapter, error) {
-	return attach(local, routes, send, true)
-}
-func attach(local netip.Addr, routes []netip.Prefix, send func([]byte), mesh bool) (*Adapter, error) {
 	if send == nil {
 		return nil, errors.New("缺少隧道发送接口")
 	}
-	a, err := open(local, routes, mesh)
+	a, err := open(local, routes)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +205,7 @@ func (a *Adapter) UpdateMesh(want []netip.Prefix) ([]netip.Prefix, error) {
 	existing, err := a.table()
 	var conflicts MeshConflicts
 	if err == nil {
-		err = validateMode(a.local, append([]netip.Prefix{a.routes[0]}, want...), existing, true)
+		err = validate(a.local, append([]netip.Prefix{a.routes[0]}, want...), existing)
 	}
 	if err != nil && !errors.As(err, &conflicts) {
 		// No additions without a fresh table. Always process withdrawals.

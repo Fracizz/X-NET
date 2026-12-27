@@ -1,5 +1,7 @@
 dist/
 hub*.json
+hub.json.*
+x-net-diagnose-*.txt
 /x-net.exe
 /x-net
 *.test

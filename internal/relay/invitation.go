@@ -125,7 +125,7 @@ func (h *Hub) editInvitation(action string, issuer [32]byte) (string, error) {
 		secret := newSecret()
 		expires := now + int64(mins*60)
 		next = append(next, invitationRecord{Invitation: Invitation{ID: hex.EncodeToString(buf[:]), Expires: expires, Remaining: uses}, Hash: sha256.Sum256([]byte(secret)), Issuer: issuer})
-		b, _ := json.Marshal(credential{h.Codes[0].Host, h.Codes[0].Pin, secret})
+		b, _ := json.Marshal(credential{h.Host, h.Pin, secret})
 		code = GroupPrefix + enc.EncodeToString(b)
 	}
 	if err := h.saveGroup(h.members, next, h.admin); err != nil {

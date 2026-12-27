@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -46,7 +47,11 @@ type meshLink struct {
 	allowed                        []Prefix // live LAN routes configured on this tunnel
 	skipped                        map[string]string
 	active                         []Prefix
+	seen                           linkEvents
 }
+
+// linkEvents is the last recorded state of a peer, used by run only.
+type linkEvents struct{ path, reason, problems string }
 type udpHint struct {
 	addr netip.AddrPort
 	at   time.Time
@@ -66,9 +71,12 @@ type meshNetwork struct {
 	tun        atomic.Pointer[adapter.Adapter]
 	mu         sync.RWMutex
 	problem    string
-	conflicts  adapter.MeshConflicts
-	done       sync.WaitGroup
-	wake       chan struct{}
+	// lastProblem outlives a retry, so that a lasting problem is logged once.
+	lastProblem string
+	conflicts   adapter.MeshConflicts
+	relayState  []string // last recorded, used by run only
+	done        sync.WaitGroup
+	wake        chan struct{}
 }
 
 func openMeshNetwork(c MeshConfig) (*meshNetwork, error) {
@@ -202,8 +210,12 @@ func (m *meshNetwork) updatePeers(c MeshConfig) error {
 		}
 		p.spec.Shared, p.spec.Accepted, p.spec.Dropped = spec.Shared, spec.Accepted, spec.Dropped
 		p.spec.Endpoints = spec.Endpoints
+		mapped := p.spec.Mapped
+		p.spec.Mapped = spec.Mapped
 		p.mu.Lock()
-		p.active = slices.DeleteFunc(p.active, func(r Prefix) bool { return slices.Contains(spec.Dropped, r) })
+		p.active = slices.DeleteFunc(p.active, func(r Prefix) bool {
+			return slices.Contains(spec.Dropped, r) || localRoute(r, mapped) != localRoute(r, spec.Mapped)
+		})
 		p.mu.Unlock()
 		peers = append(peers, p)
 		keys[spec.Key] = p
@@ -294,6 +306,12 @@ func (p *meshLink) live() bool { return time.Since(p.last) < meshExpiry }
 func containsRoute(ps []Prefix, ip netip.Addr) bool {
 	return slices.ContainsFunc(ps, func(prefix Prefix) bool { return prefix.Contains(ip) })
 }
+
+// routesLocal reports whether ip, as used on this device, lies in an active
+// LAN of the peer.
+func (p *meshLink) routesLocal(ip netip.Addr) bool {
+	return slices.ContainsFunc(p.active, func(r Prefix) bool { return localRoute(r, p.spec.Mapped).Contains(ip) })
+}
 func (m *meshNetwork) outbound(b []byte) {
 	if len(b) < 20 || m.ctx.Err() != nil {
 		return
@@ -303,10 +321,10 @@ func (m *meshNetwork) outbound(b []byte) {
 	dst := netip.AddrFrom4([4]byte(b[16:20]))
 	for _, p := range m.peers {
 		p.mu.RLock()
-		ok := p.live() && (dst == p.spec.Address || containsRoute(p.active, dst))
+		ok := p.live() && (dst == p.spec.Address || p.routesLocal(dst))
 		p.mu.RUnlock()
 		if ok {
-			p.writeData(b)
+			p.writeData(translate(b, p.spec.Mapped, false))
 			return
 		}
 	}
@@ -376,7 +394,7 @@ func (m *meshNetwork) receive(p *meshLink, b []byte) {
 	p.mu.RUnlock()
 	if nic := m.tun.Load(); ok && nic != nil {
 		p.rx.Add(uint64(len(b)))
-		nic.Write(b)
+		nic.Write(translate(b, p.spec.Mapped, true))
 	}
 }
 func (m *meshNetwork) run() {
@@ -414,15 +432,10 @@ func (m *meshNetwork) run() {
 			p.mu.RUnlock()
 			if online && !p.iceStarted && len(m.relays) > 0 && m.udp != nil {
 				p.iceStarted = true
-				var ip netip.Addr
-				if host, e := meshrelay.Validate(m.c.Relays[0]); e == nil {
-					if ep, e := netip.ParseAddrPort(host); e == nil {
-						ip = ep.Addr()
-					}
-				}
 				m.done.Go(func() {
 					for p.ctx.Err() == nil {
-						p.ice.connectICE(p.ctx, m.c.Address, p.spec.Address, nil, m.c.Address.Less(p.spec.Address), ip, p.tunnel)
+						server, problem := m.stunServer()
+						p.ice.connectICE(p.ctx, m.c.Address, p.spec.Address, m.c.Address.Less(p.spec.Address), server, problem, p.tunnel)
 						select {
 						case <-p.ctx.Done():
 							return
@@ -454,12 +467,70 @@ func (m *meshNetwork) run() {
 			binary.BigEndian.PutUint16(pkt[2:], uint16(len(pkt)))
 			p.tunnel.Write(pkt)
 		}
+		m.record()
 		m.links.RUnlock()
 		select {
 		case <-m.ctx.Done():
 			return
 		case <-m.wake:
 		case <-tick.C:
+		}
+	}
+}
+
+// stunServer uses the first relay this device is connected to.
+func (m *meshNetwork) stunServer() (server, problem string) {
+	for i, r := range m.relays {
+		if r.Online() {
+			host, _ := meshrelay.Validate(m.c.Relays[i])
+			return stunServer(host, r.Remote())
+		}
+	}
+	return stunServer("", netip.Addr{})
+}
+
+// path reports how traffic reaches p, and why not directly. The caller holds
+// p.mu.
+func (m *meshNetwork) path(p *meshLink) (path, reason string) {
+	switch {
+	case !p.live():
+		return "offline", ""
+	case p.hint() != nil || p.ice.conn.Load() != nil || len(m.relays) == 0:
+		return "direct", ""
+	case m.udp == nil:
+		return "relay", "本机已设置为仅使用中继"
+	}
+	return "relay", p.ice.reason()
+}
+
+// record logs every change once. The caller holds links.
+func (m *meshNetwork) record() {
+	if m.relayState == nil {
+		m.relayState = make([]string, len(m.relays))
+	}
+	for i, r := range m.relays {
+		host, _ := meshrelay.Validate(m.c.Relays[i])
+		state := "已连接"
+		if !r.Online() {
+			state = r.Problem()
+		}
+		if state != "" && state != m.relayState[i] {
+			events.Info("中继", "host", host, "state", state)
+		}
+		m.relayState[i] = state
+	}
+	for _, p := range m.peers {
+		p.mu.RLock()
+		path, reason := m.path(p)
+		var problems string
+		if path != "offline" && len(p.skipped) > 0 {
+			problems = fmt.Sprint(p.skipped) // maps print in key order
+		}
+		p.mu.RUnlock()
+		now := linkEvents{path, reason, problems}
+		if now != p.seen && (path != "offline" || p.seen.path != "") {
+			events.Info("设备", "name", p.spec.Name, "ip", p.spec.Address, "path", path, "reason", reason, "routes", problems)
+			p.seen = now
 		}
 	}
 }
@@ -499,7 +570,7 @@ func (m *meshNetwork) install() error {
 			}
 			p.allowed = want
 		}
-		desired = append(desired, want...)
+		desired = append(desired, localRoutes(want, p.spec.Mapped)...)
 	}
 	nic := m.tun.Load()
 	var err error
@@ -530,9 +601,14 @@ func (m *meshNetwork) install() error {
 	m.mu.Lock()
 	m.problem = ""
 	m.conflicts = nil
+	previous := m.lastProblem
 	if err != nil {
 		m.problem = err.Error()
 		errors.As(err, &m.conflicts)
+	}
+	m.lastProblem = m.problem
+	if m.problem != previous {
+		events.Info("虚拟网卡和路由", "problem", m.problem)
 	}
 	m.mu.Unlock()
 	for _, p := range m.peers {
@@ -540,7 +616,7 @@ func (m *meshNetwork) install() error {
 		p.active = nil
 		p.skipped = plans[p].skipped
 		for _, r := range plans[p].routes {
-			if p.live() && slices.Contains(active, r) {
+			if p.live() && slices.Contains(active, localRoute(r, p.spec.Mapped)) {
 				p.active = append(p.active, r)
 			}
 		}

@@ -116,7 +116,7 @@ func TestInvitationRolesAndRotation(t *testing.T) {
 			t.Fatal("membership lost", err)
 		}
 	}
-	reloaded, err := Load(h.path, h.Codes[0].Host)
+	reloaded, err := Load(h.path, h.Host)
 	if err != nil || reloaded.AdminCode() != final || reloaded.members[0].Admin {
 		t.Fatal("restart after rotation", err)
 	}
@@ -157,7 +157,7 @@ func TestInvitationExpiryRevocationAndRestart(t *testing.T) {
 	if _, err := SyncGroup(t.Context(), d.code, d.key, "电脑", v.Invite, false); err != nil {
 		t.Fatal(err)
 	}
-	h2, err := Load(h.path, h.Codes[0].Host)
+	h2, err := Load(h.path, h.Host)
 	if err != nil || len(h2.invitations) != 1 || h2.invitations[0].Remaining != 1 || !h2.members[0].Admin {
 		t.Fatal("wrong persisted quota", err)
 	}
@@ -201,7 +201,7 @@ func TestPermanentCodeMigration(t *testing.T) {
 	if err := storeIdentity(h.path, cfg); err != nil {
 		t.Fatal(err)
 	}
-	migrated, err := Load(h.path, h.Codes[0].Host)
+	migrated, err := Load(h.path, h.Host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestPromotionAndOwnRole(t *testing.T) {
 		t.Fatal("member promoted itself")
 	}
 	a.manage(t, members[1].PromoteAction())
-	reloaded, err := Load(h.path, h.Codes[0].Host)
+	reloaded, err := Load(h.path, h.Host)
 	if err != nil || !reloaded.members[1].Admin || reloaded.members[1].Invite == "" {
 		t.Fatal("promotion not saved", err)
 	}

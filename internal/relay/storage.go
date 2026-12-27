@@ -53,10 +53,6 @@ func storeIdentity(path string, cfg config) error {
 
 // Caller holds h.mu. Refuse to overwrite credentials changed by another
 // process, e.g. when two Hub instances accidentally share the same file.
-func (h *Hub) persistRotation(slot int, token string) error {
-	return h.persist(func(cfg *config) { cfg.Tokens[slot] = token })
-}
-
 func (h *Hub) persist(change func(*config)) error {
 	lock, err := lockIdentity(h.path)
 	if err != nil {
@@ -67,8 +63,8 @@ func (h *Hub) persist(change func(*config)) error {
 	if err != nil {
 		return err
 	}
-	cfg := config{Overlay: defaultNetwork}
-	if json.Unmarshal(raw, &cfg) != nil || cfg.Admin != h.admin || pin(cfg.Cert) != h.Codes[0].Pin || cfg.Overlay != h.Codes[0].Overlay || cfg.Tokens != h.tokens || cfg.Group != "" || !slices.Equal(cfg.Invitations, h.invitations) || !slices.Equal(cfg.Members, h.members) {
+	var cfg config
+	if json.Unmarshal(raw, &cfg) != nil || cfg.Admin != h.admin || pin(cfg.Cert) != h.Pin || cfg.Group != "" || !slices.Equal(cfg.Invitations, h.invitations) || !slices.Equal(cfg.Members, h.members) {
 		return errors.New("Hub 身份文件已变更")
 	}
 	change(&cfg)

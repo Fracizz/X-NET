@@ -1,16 +1,43 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
 
+// choosing reports whether this device can join or start a network now.
+func (s *desktopUI) choosing() bool {
+	m := s.state.Mesh
+	return !s.retiredService() && (m == nil || !m.Running)
+}
+
+// retiredService is a boot service left by the removed two-device mode.
+func (s *desktopUI) retiredService() bool { return s.service.Installed && !s.service.Mesh }
+
+func (s *desktopUI) retiredNotice(c *ui.Context) {
+	switch {
+	case s.retiredService():
+		note(c, "旧版双端网络已移除，但它的开机服务尚未卸载。请先卸载该服务，再用邀请码加入多设备网络。")
+		row(c, func() {
+			s.btn(c, "retired-service", "前往设置卸载", "primary", func() { s.goPage("settings") })
+		})
+	case s.prefs.Retired:
+		note(c, "旧版双端网络已移除。请用管理员生成的 xni1. 邀请码重新加入，本机虚拟 IP 会变为 10.89.0.x。")
+	}
+}
+
 func (s *desktopUI) meshJoinPage(c *ui.Context) {
 	note(c, s.state.Problem)
+	s.retiredNotice(c)
+	if s.retiredService() {
+		return
+	}
 	m := s.state.Mesh
 	if m != nil {
 		note(c, m.Problem)
@@ -180,8 +207,8 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 	}
 	note(c, m.Problem)
 	if m.Address == "" {
-		if !s.choosing() || s.service.Installed {
-			note(c, "请先断开双端网络或卸载开机服务，再手动组网。")
+		if s.service.Installed {
+			note(c, "请先在「设置」卸载开机服务，再手动组网。")
 		}
 		card(c, func() {
 			title(c, "没有 Hub 时使用")
@@ -189,10 +216,8 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 		})
 		return
 	}
-	if s.service.Installed && !s.service.Mesh {
-		note(c, "双端开机服务已安装。请先在设置中卸载服务，再启动多设备网络。")
-	} else if s.state.Phase != "idle" && s.state.Phase != "" {
-		note(c, "请先在「设备」断开双端网络，再启动多设备网络。")
+	if s.retiredService() {
+		s.retiredNotice(c)
 	}
 	if m.Running && !m.VirtualReady {
 		note(c, "虚拟网卡未就绪，暂时不能通过虚拟 IP 互访。请确认以管理员身份运行，再停止并重新启动网络。")
@@ -360,23 +385,38 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 					muted(c, text)
 				}
 			})
+			if p.PathReason != "" {
+				ui.Row(c).Margin(0, 0, 0, peerIndent).Children(func() { muted(c, "未直连："+p.PathReason) })
+			}
 		}
-		subnet := func(id, label string, prefix Prefix, status string, on, active bool, change func()) {
+		// access is the range to use on this device, which a mapping changes.
+		subnet := func(id, label string, prefix, access Prefix, status string, on, active bool, change func()) {
 			cidr := prefix.String()
 			ui.Row(c.Key(id)).Margin(0, 0, 0, peerIndent).Padding(8, 12).Gap(10).Radius(9).Background(well).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, cidr).FontWeight(550).Shrink(0)
+				if access != prefix {
+					tag(c, "访问 "+access.String(), true)
+				}
 				color := t.TextMuted
 				if active {
 					color = t.Success
 				}
 				ui.Text(c, status).FontSize(13).TextColor(color).Tooltip(status).SingleLine().Grow(1).MinWidth(0)
+				alias, conflict := p.Suggested[cidr]
+				switch {
+				case label != "接入":
+				case access != prefix:
+					s.btn(c, id+"-map", "更改映射", "quiet", func() { s.mapMeshRoute(p, cidr, access.String(), true) })
+				case on && conflict:
+					s.btn(c, id+"-map", "换个网段访问", "", func() { s.mapMeshRoute(p, cidr, alias, false) })
+				}
 				if active && s.state.Mesh.Running {
 					s.btn(c, id+"-probe", "验证服务", "quiet", func() {
 						direction := "tunnel"
 						if label == "共享" {
 							direction = "local"
 						}
-						s.serviceProbe(prefix, label == "共享", p.Fingerprint, direction, cidr)
+						s.serviceProbe(access, label == "共享", p.Fingerprint, direction, access.String())
 					})
 				}
 				s.grant(c, id+"-grant", label+" "+cidr, on, false, change)
@@ -398,9 +438,12 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 				status = p.RouteProblems[cidr]
 				if active {
 					status = "对方共享，已接入"
+					if localRoute(prefix, p.Mapped) != prefix {
+						status = "已接入" // the row also shows the mapped range
+					}
 				}
 			}
-			subnet(key+"-route-"+cidr, "接入", prefix, status, accepted, active, func() {
+			subnet(key+"-route-"+cidr, "接入", prefix, localRoute(prefix, p.Mapped), status, accepted, active, func() {
 				if accepted {
 					s.confirmMesh("取消接入", p.Name+"（"+p.Address+"） · "+cidr+"\n本机会记住此选择，重新连接后也不会自动接入该网段。", true, s.grantArgs(p, "drop", cidr)...)
 				} else {
@@ -413,10 +456,73 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 				continue // listed once for all devices
 			}
 			cidr := prefix.String()
-			subnet(key+"-unshare-"+cidr, "共享", prefix, "我共享给对方", true, true, func() {
+			subnet(key+"-unshare-"+cidr, "共享", prefix, prefix, "我共享给对方", true, true, func() {
 				s.confirmMesh("撤销共享", p.Name+"（"+p.Address+"）将无法再通过本机访问 "+cidr+"。", true, s.grantArgs(p, "unshare", cidr)...)
 			})
 		}
+	})
+}
+
+// mapMeshRoute lets this device reach a LAN whose addresses it already uses.
+func (s *desktopUI) mapMeshRoute(p MeshPeerView, cidr, alias string, mapped bool) {
+	text := p.Name + " 的 " + cidr + " 与正在使用的网段重叠，无法直接访问。映射后，请用下面的网段访问，最后几位保持不变。"
+	if r, err := netip.ParsePrefix(cidr); err == nil && r.Bits() == 24 {
+		if a, err := netip.ParsePrefix(alias); err == nil {
+			from, to := r.Addr().As4(), a.Addr().As4()
+			from[3], to[3] = 17, 17
+			text += "例如 " + netip.AddrFrom4(from).String() + " 改用 " + netip.AddrFrom4(to).String() + "。"
+		}
+	}
+	text += "只影响本机，对方无需修改。"
+	placeholder := "前缀长度须相同，例如 10.201.252.0/24"
+	if mapped {
+		text += "留空则取消映射。"
+		placeholder = "留空则取消映射"
+	}
+	s.ask("换个网段访问", text, "保存映射", false, []inputField{{Label: "本机使用的网段", Value: alias, Placeholder: placeholder}}, func(v []string) {
+		local, done := v[0], "已映射，请用 "+v[0]+" 访问"
+		if local == "" {
+			if !mapped {
+				s.modal.problem = "请填写本机使用的网段"
+				return
+			}
+			local, done = "off", "已取消映射"
+		}
+		args := []string{"map", p.Address, cidr, local}
+		if s.state.Mesh != nil && s.state.Mesh.Managed {
+			args = append(args, p.Fingerprint)
+		}
+		s.meshApply(done, args...)
+	})
+}
+
+func (s *desktopUI) serviceProbe(prefix Prefix, local bool, scope ...string) {
+	path := "经隧道访问接入网段 "
+	if local {
+		path = "从本机访问共享网段 "
+	}
+	ip := prefix.Addr().String()
+	value := ""
+	if prefix.Bits() == 32 {
+		value = ip
+	}
+	s.ask("验证 TCP 服务", path+prefix.String()+"，只连接填写的地址和端口。", "验证连接", false, []inputField{
+		{Label: "目标 IPv4 地址", Value: value, Placeholder: ip},
+		{Label: "TCP 端口", Placeholder: "填写实际服务端口"},
+	}, func(v []string) {
+		host, port := v[0], v[1]
+		var result ProbeResult
+		s.run(func() error {
+			var err error
+			result, err = s.backend.Probe(host, port, scope...)
+			if err != nil {
+				return err
+			}
+			if !result.Reachable {
+				return errors.New(cmp.Or(result.Problem, "TCP 连接失败"))
+			}
+			return nil
+		}, func() { s.toast(fmt.Sprintf("%s 连接成功 · %d ms", result.Target, result.ElapsedMS)) })
 	})
 }
 

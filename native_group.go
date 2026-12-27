@@ -19,7 +19,7 @@ func (s *desktopUI) joinGroup(value string) {
 			s.groupError = "永久组网码已停用，请向管理员索取新邀请。"
 		}
 		if strings.HasPrefix(code, "xn1.") || strings.HasPrefix(code, "qn1.") {
-			s.groupError = "这是双端邀请码，请向管理员索取多设备邀请码（xni1.）。"
+			s.groupError = "双端网络已移除，请向管理员索取多设备邀请码（xni1.）。"
 		}
 		return
 	}
@@ -62,7 +62,7 @@ func (s *desktopUI) groupJoinCard(c *ui.Context) {
 
 func (s *desktopUI) groupActions(c *ui.Context, m *MeshView) {
 	if m.Admin {
-		s.btn(c, "device-invite", "添加设备", "primary", func() { s.runHub(quickInvite, "", true) })
+		s.btn(c, "device-invite", "添加设备", "primary", func() { s.runHub(quickInvite, true) })
 	}
 	if !m.Running && !m.Revoked {
 		s.btn(c, "group-start", "启动网络", "primary", func() { s.meshApply("已启动 Hub 网络", "up") })

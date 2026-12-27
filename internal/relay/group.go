@@ -191,6 +191,10 @@ func (h *Hub) groupHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	next := slices.Clone(h.members)
 	i := slices.IndexFunc(next, func(m registration) bool { return m.Key == req.Key })
+	var before Member
+	if i >= 0 {
+		before = next[i].Member
+	}
 	switch {
 	case i < 0:
 		if req.Leave || !validMember(req.Key, req.Name) {
@@ -200,6 +204,9 @@ func (h *Hub) groupHTTP(w http.ResponseWriter, r *http.Request) {
 		var invite string
 		if !admin {
 			if invite = consumeInvitation(invites, req.Invite); invite == "" {
+				if req.Invite != "" {
+					h.Log.Warn("拒绝加入，邀请无效或已过期", "name", req.Name, "from", r.RemoteAddr)
+				}
 				deny()
 				return
 			}
@@ -243,6 +250,17 @@ func (h *Hub) groupHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.flushSeen = now
+		switch {
+		case i < 0:
+			m := next[len(next)-1]
+			h.Log.Info("设备加入", "name", m.Name, "ip", m.Address, "admin", m.Admin, "invite", m.Invite)
+		case req.Leave:
+			h.Log.Info("设备退出", "name", before.Name, "ip", before.Address)
+		case next[i].Name != before.Name:
+			h.Log.Info("设备改名", "name", next[i].Name, "ip", before.Address, "before", before.Name)
+		case next[i].Admin != before.Admin:
+			h.Log.Info("设备成为管理员", "name", before.Name, "ip", before.Address)
+		}
 		if req.Leave {
 			h.revoke(req.Key)
 		}

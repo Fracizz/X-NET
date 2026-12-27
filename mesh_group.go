@@ -53,7 +53,7 @@ func groupConfig(c MeshConfig, members []relay.Member) (MeshConfig, bool, error)
 		}
 		for _, old := range c.Peers {
 			if old.Key == v.Key && old.Address == v.Address {
-				peer.Shared, peer.Accepted, peer.Dropped = old.Shared, old.Accepted, old.Dropped
+				peer.Shared, peer.Accepted, peer.Dropped, peer.Mapped = old.Shared, old.Accepted, old.Dropped, old.Mapped
 				break
 			}
 		}
@@ -226,8 +226,10 @@ func (p *profile) joinGroup(code string) error {
 	} else if m.net != nil || m.c.AutoStart {
 		return errors.New("请先停止当前多设备网络")
 	}
-	if err := p.checkMeshStart(); err != nil {
-		return err
+	if p.guard != nil {
+		if err := p.guard(); err != nil {
+			return err
+		}
 	}
 	device, private, err := m.joinIdentity(code, host, pin)
 	if err != nil {
@@ -373,9 +375,15 @@ func (p *profile) watchGroup(n *meshNetwork) {
 				}
 				p.mu.Unlock()
 			}
+			previous := m.syncProblem
 			m.syncProblem = ""
 			if err != nil {
 				m.syncProblem = "同步 Hub 设备失败：" + err.Error()
+			}
+			if m.syncProblem != previous {
+				events.Info("Hub 同步", "problem", m.syncProblem)
+			}
+			if err != nil {
 				if errors.Is(err, relay.ErrDeviceRemoved) {
 					m.revoked = true
 					m.stop()

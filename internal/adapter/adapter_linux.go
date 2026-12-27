@@ -109,7 +109,7 @@ func createDevice() (tun.Device, error) {
 	return dev, nil
 }
 
-func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) {
+func open(local netip.Addr, routes []netip.Prefix) (*Adapter, error) {
 	tool, err := ipTool()
 	if err != nil {
 		return nil, err
@@ -122,7 +122,7 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err = validateMode(local, routes, existing, mesh); err != nil {
+	if err = validate(local, routes, existing); err != nil {
 		return nil, err
 	}
 
@@ -149,25 +149,23 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 	}
 	ready = true
 	a := &Adapter{dev: dev, local: local, routes: slices.Clone(routes)}
-	if mesh {
-		a.table = func() ([]netip.Prefix, error) {
-			raw, e := runIP(tool, "-j", "-4", "route", "show", "table", "all")
-			if e != nil {
-				return nil, e
-			}
-			return parseExternal(raw, name)
+	a.table = func() ([]netip.Prefix, error) {
+		raw, e := runIP(tool, "-j", "-4", "route", "show", "table", "all")
+		if e != nil {
+			return nil, e
 		}
-		a.change = func(p netip.Prefix, add bool) error {
-			op := "del"
-			if add {
-				op = "add"
-			}
-			_, e := runIP(tool, "-4", "route", op, p.String(), "dev", name, "src", local.String())
-			if !add && e != nil && strings.Contains(e.Error(), "No such process") {
-				return nil
-			}
-			return e
+		return parseExternal(raw, name)
+	}
+	a.change = func(p netip.Prefix, add bool) error {
+		op := "del"
+		if add {
+			op = "add"
 		}
+		_, e := runIP(tool, "-4", "route", op, p.String(), "dev", name, "src", local.String())
+		if !add && e != nil && strings.Contains(e.Error(), "No such process") {
+			return nil
+		}
+		return e
 	}
 	return a, nil
 }

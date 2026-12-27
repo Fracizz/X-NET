@@ -1,3 +1,4 @@
+# Only needed next to x-net-relay. x-net hub answers on UDP 16005 itself.
 [Unit]
 Description=X-Net STUN binding service
 After=network-online.target

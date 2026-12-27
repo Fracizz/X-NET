@@ -103,7 +103,7 @@ func TestManagedLifecycle(t *testing.T) {
 	server.TLS = server.Config.TLSConfig
 	server.StartTLS()
 	defer server.Close()
-	p := &profile{d: newDesk()}
+	p := &profile{}
 	p.setupMesh(filepath.Join(root, "client"))
 	defer p.closeMesh()
 	call := func(args ...string) MeshView {
@@ -159,7 +159,7 @@ func TestManagedLifecycle(t *testing.T) {
 	call("share", members[1].Address.String(), "192.168.77.17/32")
 	call("rename", "重启测试")
 	p.closeMesh()
-	reopened := &profile{d: newDesk()}
+	reopened := &profile{}
 	reopened.setupMesh(filepath.Join(root, "client"))
 	defer reopened.closeMesh()
 	p = reopened

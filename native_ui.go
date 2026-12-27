@@ -15,15 +15,15 @@ import (
 
 type desktopBackend interface {
 	Status() State
-	Apply([]string) error
 	Mesh([]string) (MeshView, error)
 	CheckPeer(string, ...string) (PeerCheck, error)
 	Probe(string, string, ...string) (ProbeResult, error)
 	Peers() ([]agent.Peer, error)
 	Preferences() Preferences
-	SetPreferences(bool, bool, bool, bool) error
+	SetPreferences(autoStart, tray bool) error
 	ServiceStatus() (ServiceStatus, error)
 	ServiceAction(string) (ServiceStatus, error)
+	ExportDiagnostics() (string, error)
 	HubLogin(context.Context, string, bool) (relay.Management, error)
 	HubDevice(context.Context, string) (relay.Management, error)
 	HubAction(context.Context, string) (relay.Management, error)
@@ -42,7 +42,6 @@ type desktopUI struct {
 	hub                                *relay.Management
 	hubProblem                         string
 	deviceHub, hubSaved, hubLoggedOut  bool
-	legacyHub                          bool
 	starting                           bool
 	busy, compact, polling, hubPolling bool
 	generation                         uint64
@@ -55,7 +54,7 @@ type desktopUI struct {
 	grants                             []agent.Grant
 	chosen                             string
 	groupInput, groupError             string
-	failed, showDetails, showLinks     bool
+	failed, showLinks                  bool
 	showAdvanced, fleetPolling         bool
 	// fleet is the Hub's view of this network, read with this device's own
 	// administrator role. Hub management by code keeps its state in hub.
@@ -63,7 +62,7 @@ type desktopUI struct {
 }
 
 func newDesktopUI(ctx context.Context, b desktopBackend) *desktopUI {
-	return &desktopUI{ctx: ctx, backend: b, page: "overview", state: State{Phase: "idle"}}
+	return &desktopUI{ctx: ctx, backend: b, page: "overview"}
 }
 
 type uiSnapshot struct {
@@ -102,7 +101,6 @@ func (s *desktopUI) install(v uiSnapshot) {
 	before, after := s.state.Mesh, v.state.Mesh
 	if s.deviceHub && (after == nil || !after.Managed || !after.Admin || before == nil || before.Fingerprint != after.Fingerprint) {
 		s.hub, s.hubProblem, s.deviceHub = nil, "", false
-		s.legacyHub = false
 		if s.page == "hub" && s.modal != nil && s.modal.secret == "" {
 			s.dismiss()
 		}
@@ -201,9 +199,6 @@ func (s *desktopUI) run(work func() error, done func()) {
 		})
 	}()
 }
-func (s *desktopUI) apply(message string, args ...string) {
-	s.run(func() error { return s.backend.Apply(args) }, func() { s.toast(message) })
-}
 func (s *desktopUI) testConnection(address string, fingerprint ...string) {
 	var result PeerCheck
 	s.run(func() error {
@@ -242,15 +237,14 @@ func (s *desktopUI) meshApply(message string, args ...string) {
 }
 func (s *desktopUI) goPage(name string) {
 	s.page = name
-	s.legacyHub = false
 	s.notice = ""
 	s.groupInput, s.groupError = "", ""
 	s.pollFleet()
 	if name == "hub" && s.hub == nil && !s.busy && !s.hubLoggedOut {
 		if s.hubSaved {
-			s.runHub("status", "", false)
+			s.runHub("status", false)
 		} else if m := s.state.Mesh; m != nil && m.Managed && m.Admin {
-			s.runHub("status", "", true)
+			s.runHub("status", true)
 		}
 	}
 }
@@ -424,18 +418,12 @@ type nativePage struct {
 
 var nativePages = []nativePage{
 	{"overview", "设备", iconMesh},
-	{"network", "共享网段", iconNetwork}, // A/B mode only
 	{"ai", "AI 调度", iconTerminal},
 	{"settings", "设置", iconSettings},
 }
 
 // Rarely needed pages are opened from the settings.
 var advancedPages = map[string]string{"hub": "Hub 管理", "mesh": "手动组网"}
-
-// dualUsed keeps the A/B controls for people who still rely on that mode.
-func (s *desktopUI) dualUsed() bool {
-	return !dualIdle(s.state) || s.prefs.Remember || s.service.Installed && !s.service.Mesh
-}
 
 const pageWidth = 1080
 
@@ -466,9 +454,6 @@ func (s *desktopUI) view(c *ui.Context) {
 				ui.Text(c, "X-Net").Bold().FontSize(18)
 			})
 			for _, p := range nativePages {
-				if p.id == "network" && s.page != "network" && !s.dualUsed() {
-					continue
-				}
 				if p.id == "settings" {
 					spacer(c)
 				}
@@ -488,14 +473,8 @@ func (s *desktopUI) view(c *ui.Context) {
 					ui.Text(c, p.label).TextColor(color).FontWeight(550)
 				})
 			}
-			name, status, online := s.state.Name, dualSummary(s.state), s.state.VirtualReady
-			if online {
-				status = s.state.Address
-			}
-			if s.service.Installed && !s.service.Mesh {
-				name, status, online = "开机服务", s.service.State, s.service.Running
-			}
-			if m != nil && m.Managed && !running && s.choosing() {
+			name, status, online := s.state.Name, "未加入网络", false
+			if m != nil && m.Managed && !running {
 				name, status = m.Name, "网络已停止"
 			}
 			if running {
@@ -515,21 +494,18 @@ func (s *desktopUI) view(c *ui.Context) {
 			heading = title
 		}
 		summary := ""
-		act, page := s.dualActions, s.dualPage
+		act, page := s.meshActions, s.meshPage
 		switch {
 		case s.page == "hub" || s.page == "settings":
 			act, page = s.manageActions, s.managePage
 		case s.page == "ai":
 			act, page = nil, s.aiPage
 			summary = "配对后，AI 可以在另一台电脑上执行任务、传输文件。"
-		case s.page == "overview" && s.choosing() && (m == nil || !m.Managed || m.Revoked):
+		case s.page == "overview" && !running && (m == nil || !m.Managed || m.Revoked):
 			heading = "加入网络"
 			act, page = nil, s.meshJoinPage
-		case s.page == "mesh" || running || (s.page == "overview" && s.choosing()):
-			act, page = s.meshActions, s.meshPage
-			if m != nil && m.Address != "" {
-				summary = meshSummary(m)
-			}
+		case m != nil && m.Address != "":
+			summary = meshSummary(m)
 		}
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
 			ui.Row(c).FillWidth().Shrink(0).MinHeight(82).AlignItems(ui.Center).Gap(8).Padding(0, pad).Children(func() {

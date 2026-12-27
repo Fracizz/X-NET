@@ -27,7 +27,7 @@ type checkRequest struct {
 	reply chan int64
 }
 
-// Both protocols already echo the opaque timestamp. Negative values keep
+// Peers already echo the opaque timestamp. Negative values keep
 // manual tests separate from periodic heartbeats, including on older peers.
 func (q *checkRequest) id() int64 { return -q.start.UnixNano() }
 
@@ -90,16 +90,6 @@ func (p *profile) checkTarget(args []string) (*tunnelCheck, bool, error) {
 				}
 				return &n.peers[i].check, v.VirtualReady, nil
 			}
-		}
-	} else if len(args) == 1 {
-		d := p.d
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		if d.check != nil && d.state.PeerAddress == args[0] {
-			if _, err := readyPeer(d.state, args[0]); err != nil {
-				return nil, false, err
-			}
-			return d.check, true, nil
 		}
 	}
 	return nil, false, errors.New("请指定在线设备的虚拟 IP")

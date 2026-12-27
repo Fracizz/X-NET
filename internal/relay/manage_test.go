@@ -1,26 +1,21 @@
 package relay
 
 import (
-	"context"
 	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 func managedHub(t *testing.T) *Hub {
 	t.Helper()
 	s := httptest.NewUnstartedServer(nil)
-	h, err := LoadNetwork(filepath.Join(t.TempDir(), "identity.json"), s.Listener.Addr().String(), custom)
+	h, err := Load(filepath.Join(t.TempDir(), "identity.json"), s.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,29 +38,28 @@ func operation(t *testing.T, h *Hub, action string) Management {
 func TestManageAuthorization(t *testing.T) {
 	h := managedHub(t)
 	admin := h.AdminCode()
-	if _, err := Parse(admin); err == nil {
-		t.Fatal("admin code accepted as a client")
-	}
-	ordinary := h.Codes[0]
-	wrong := credential{Host: ordinary.Host, Pin: ordinary.Pin, Key: ordinary.Token}
+	stranger := newSecret()
+	wrong := credential{Host: h.Host, Pin: h.Pin, Key: stranger}
 	raw, _ := json.Marshal(wrong)
 	fake := adminPrefix + enc.EncodeToString(raw)
-	for _, code := range []string{ordinary.String(), fake, "", strings.Repeat("x", 1601)} {
-		if _, err := Manage(t.Context(), code, "rotate-a"); err == nil || strings.Contains(err.Error(), ordinary.Token) {
+	for _, code := range []string{"xni1." + admin[5:], fake, "", strings.Repeat("x", 1601)} {
+		if _, err := Manage(t.Context(), code, "rotate-admin"); err == nil || strings.Contains(err.Error(), stranger) {
 			t.Fatal("unsafe authorization handling")
 		}
 	}
 	// An otherwise valid credential must not be sent if the certificate changes.
-	wrong.Key, wrong.Pin = h.admin, ordinary.Token
+	wrong.Key, wrong.Pin = h.admin, stranger
 	raw, _ = json.Marshal(wrong)
-	if _, err := Manage(t.Context(), adminPrefix+enc.EncodeToString(raw), "rotate-b"); err == nil {
+	if _, err := Manage(t.Context(), adminPrefix+enc.EncodeToString(raw), "rotate-admin"); err == nil {
 		t.Fatal("accepted wrong pin")
 	}
-	if _, err := Manage(t.Context(), admin, "delete"); err == nil {
-		t.Fatal("unsupported action accepted")
+	for _, action := range []string{"delete", "invite-a", "rotate-b"} {
+		if _, err := Manage(t.Context(), admin, action); err == nil {
+			t.Fatal("unsupported action accepted", action)
+		}
 	}
 	for _, kind := range []string{"plain", "origin", "query", "body", "get", "duplicate", "status"} {
-		r := httptest.NewRequest(http.MethodPost, managePath+"rotate-b", nil)
+		r := httptest.NewRequest(http.MethodPost, managePath+"rotate-admin", nil)
 		r.TLS = &tls.ConnectionState{}
 		r.Header.Set("Authorization", "Bearer "+h.admin)
 		switch kind {
@@ -80,7 +74,7 @@ func TestManageAuthorization(t *testing.T) {
 		case "get":
 			r.Method = http.MethodGet
 		case "duplicate":
-			r.Header.Add("Authorization", "Bearer "+ordinary.Token)
+			r.Header.Add("Authorization", "Bearer "+stranger)
 		case "status":
 			r.URL.Path = managePath + "status"
 		}
@@ -93,122 +87,14 @@ func TestManageAuthorization(t *testing.T) {
 		} else if w.Code != 403 {
 			t.Fatal("unexpected authorization", kind)
 		}
-		for _, secret := range []string{"Invite", ordinary.Token, h.Codes[1].Token, h.admin, admin} {
+		for _, secret := range []string{"\"Invite\"", h.admin, admin} {
 			if strings.Contains(w.Body.String(), secret) {
 				t.Fatal("sensitive field leaked")
 			}
 		}
 	}
-	if operation(t, h, "invite-a").Invite != ordinary.String() || operation(t, h, "invite-b").Invite != h.Codes[1].String() {
+	if h.AdminCode() != admin {
 		t.Fatal("unexpected rotation")
-	}
-}
-
-func TestManageRotateLive(t *testing.T) {
-	h := managedHub(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
-	defer cancel()
-	var peers [2]Session
-	for i, code := range h.Codes {
-		hello := Hello{Name: []string{"office", "home"}[i], VirtualIP: i == 0, Shared: []netip.Prefix{netip.MustParsePrefix("10.10.1.0/24")}}
-		s, err := Dial(ctx, code, hello)
-		if err != nil {
-			t.Fatal(err)
-		}
-		peers[i] = s
-		if _, b, err := s.Read(); err != nil || string(b) != "ok" {
-			t.Fatal("join failed", err)
-		}
-	}
-	for _, s := range peers {
-		if _, _, err := s.Read(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := peers[0].Send([]byte("payload")); err != nil {
-		t.Fatal(err)
-	}
-	if _, b, err := peers[1].Read(); err != nil || string(b) != "payload" {
-		t.Fatal("missing relay")
-	}
-	m := operation(t, h, "status")
-	a, b := m.Slots[0], m.Slots[1]
-	if m.Overlay != custom || m.Host != h.Codes[0].Host || m.Invite != "" || !a.Online || a.Slot != "A" || a.Address != "172.23.4.253" || a.Name != "office" || !a.VirtualIP || a.Since <= 0 || len(a.Shared) != 1 || a.Shared[0] != "10.10.1.0/24" || a.TxBytes != 7 || b.RxBytes != 7 || !b.Online || b.Slot != "B" || b.Name != "home" {
-		t.Fatal("incorrect live status")
-	}
-
-	m = operation(t, h, "rotate-a")
-	replacement, err := Parse(m.Invite)
-	if err != nil || replacement.Slot != 0 || replacement.Token == h.Codes[0].Token || m.Slots[0].Online || !m.Slots[1].Online {
-		t.Fatal("incorrect rotation")
-	}
-	if _, _, err := peers[0].Read(); err == nil || ctx.Err() != nil {
-		t.Fatal("old session still usable")
-	}
-	if _, b, err := peers[1].Read(); err != nil || string(b) != "offline" {
-		t.Fatal("other peer not notified")
-	}
-	if _, err := Dial(ctx, h.Codes[0], Hello{}); err == nil || ctx.Err() != nil {
-		t.Fatal("old token accepted")
-	}
-	fresh, err := Dial(ctx, replacement, Hello{Name: "new"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, b, err := fresh.Read(); err != nil || string(b) != "ok" {
-		t.Fatal("new invite rejected", err)
-	}
-	reloaded, err := Load(h.path, h.Codes[0].Host)
-	if err != nil || reloaded.Codes[0] != replacement || reloaded.Codes[1] != h.Codes[1] || reloaded.AdminCode() != h.AdminCode() {
-		t.Fatal("restart lost credentials", err)
-	}
-}
-
-func TestManagePendingHandshake(t *testing.T) {
-	h := managedHub(t)
-	i := h.Codes[1]
-	d := websocket.Dialer{TLSClientConfig: pinnedTLS(i.Pin)}
-	c, _, err := d.DialContext(t.Context(), "wss://"+i.Host+"/v1/link", http.Header{"Authorization": {"Bearer " + i.Token}, pairHeader: {i.pair()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	operation(t, h, "rotate-b")
-	c.SetReadDeadline(time.Now().Add(time.Second))
-	if c.WriteJSON(Hello{Name: "late"}) == nil {
-		if _, _, err := c.ReadMessage(); err == nil {
-			t.Fatal("revoked pending connection completed handshake")
-		}
-	}
-	if operation(t, h, "status").Slots[1].Online {
-		t.Fatal("stale session")
-	}
-}
-
-func TestManageConcurrent(t *testing.T) {
-	h := managedHub(t)
-	var wg sync.WaitGroup
-	for range 4 {
-		for _, action := range []string{"status", "rotate-a", "rotate-b", "invite-a", "invite-b", "reload"} {
-			wg.Go(func() {
-				if action == "reload" {
-					current, err := Load(h.path, h.Codes[0].Host)
-					if err != nil || current.AdminCode() != h.AdminCode() {
-						t.Error("concurrent local load", err)
-					}
-					return
-				}
-				m, err := Manage(t.Context(), h.AdminCode(), action)
-				if err != nil || (m.Invite == "") != (action == "status") {
-					t.Error("concurrent management", action, err)
-				}
-			})
-		}
-	}
-	wg.Wait()
-	reloaded, err := Load(h.path, h.Codes[0].Host)
-	if err != nil || reloaded.Codes[0].String() != operation(t, h, "invite-a").Invite || reloaded.Codes[1].String() != operation(t, h, "invite-b").Invite {
-		t.Fatal("credential loss", err)
 	}
 }
 
@@ -228,15 +114,15 @@ func TestManageLegacyMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A running process must not overwrite a changed identity.
-	if _, err := Manage(t.Context(), h.AdminCode(), "rotate-a"); err == nil || operation(t, h, "invite-a").Invite != h.Codes[0].String() {
+	if _, err := Manage(t.Context(), h.AdminCode(), "rotate-admin"); err == nil || operation(t, h, "status").Host != h.Host {
 		t.Fatal("rotation failed open")
 	}
 	var codes [8]string
 	var wg sync.WaitGroup
 	for i := range codes {
 		wg.Go(func() {
-			migrated, err := Load(h.path, h.Codes[0].Host)
-			if err != nil || migrated.Codes != h.Codes {
+			migrated, err := Load(h.path, h.Host)
+			if err != nil || migrated.Pin != h.Pin {
 				t.Error("migration", err)
 				return
 			}
@@ -248,5 +134,98 @@ func TestManageLegacyMigration(t *testing.T) {
 		if code == "" || code != codes[0] || code == h.AdminCode() {
 			t.Fatal("admin key not generated exactly once")
 		}
+	}
+}
+
+func TestManageConcurrent(t *testing.T) {
+	h := managedHub(t)
+	enroll(t, h.AdminCode(), true)
+	var wg sync.WaitGroup
+	for range 3 {
+		for _, action := range []string{"status", "issue-5-1", "issue-30-2", "reload"} {
+			wg.Go(func() {
+				if action == "reload" {
+					current, err := Load(h.path, h.Host)
+					if err != nil || current.AdminCode() != h.AdminCode() {
+						t.Error("concurrent local load", err)
+					}
+					return
+				}
+				m, err := Manage(t.Context(), h.AdminCode(), action)
+				if err != nil || (m.Invite == "") != (action == "status") {
+					t.Error("concurrent management", action, err)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	reloaded, err := Load(h.path, h.Host)
+	if err != nil || len(reloaded.invitations) != 6 || len(operation(t, h, "status").Invitations) != 6 {
+		t.Fatal("invitation lost", err)
+	}
+}
+
+// A Hub upgraded from the two-device mode keeps its identity and members. It
+// refuses the old credentials, preserves them for a downgrade, and still
+// answers desktops that expect two slots in the status.
+func TestRetiredTwoDeviceHub(t *testing.T) {
+	h := managedHub(t)
+	device := enroll(t, h.AdminCode(), true)
+	raw, err := os.ReadFile(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	if file["Tokens"] != nil || file["Overlay"] != nil {
+		t.Fatal("new Hub created two-device credentials")
+	}
+	token := newSecret()
+	tokens, _ := json.Marshal([2]string{token, newSecret()})
+	file["Tokens"], file["Overlay"] = tokens, json.RawMessage(`"10.93.1.8/30"`)
+	raw, _ = json.Marshal(file)
+	if err = os.WriteFile(h.path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := Load(h.path, h.Host)
+	if err != nil || upgraded.AdminCode() != h.AdminCode() || len(upgraded.members) != 1 {
+		t.Fatal("identity lost on upgrade", err)
+	}
+	status, err := upgraded.manage("issue-5-1", "Bearer "+upgraded.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(h.path)
+	file = nil
+	if json.Unmarshal(raw, &file) != nil || string(file["Tokens"]) != string(tokens) || string(file["Overlay"]) != `"10.93.1.8/30"` {
+		t.Fatal("retired fields not preserved")
+	}
+	var old struct{ Slots [2]struct{ Slot string } }
+	raw, _ = json.Marshal(status)
+	if json.Unmarshal(raw, &old) != nil || old.Slots[0].Slot != "A" || old.Slots[1].Slot != "B" || strings.Contains(string(raw), token) {
+		t.Fatal("status rejected by older desktops")
+	}
+	r := httptest.NewRequest(http.MethodGet, "/v1/link", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	if upgraded.ServeHTTP(w, r); w.Code != http.StatusForbidden {
+		t.Fatal("two-device credential accepted", w.Code)
+	}
+	if device.manage(t, "status").Host != h.Host {
+		t.Fatal("member lost access")
+	}
+}
+
+func TestLoadChecksAddress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.json")
+	for _, bad := range []string{"", "hub.example.com", "hub.example.com:0", "https://hub:1"} {
+		if _, err := Load(path, bad); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("bad address created an identity")
 	}
 }

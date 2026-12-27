@@ -27,9 +27,6 @@ func aiNetwork(st State) (aiDevice, []aiDevice) {
 		}
 		return aiDevice{m.Name, m.Address, m.Fingerprint}, online
 	}
-	if dualReady(st) {
-		return aiDevice{st.Name, st.Address, st.Hub}, []aiDevice{{st.PeerName, st.PeerAddress, st.Hub}}
-	}
 	return aiDevice{}, nil
 }
 
