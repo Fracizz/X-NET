@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"x-net/internal/agent"
-	"x-net/internal/control"
 )
 
 func configDir() (string, error) {
@@ -131,7 +130,7 @@ func aiCommand(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	raw, err := control.Call(dir, []string{"status"})
+	raw, err := localCall(dir, []string{"status"})
 	if err != nil {
 		return 1, err
 	}

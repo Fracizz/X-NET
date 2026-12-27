@@ -27,6 +27,8 @@ type MeshRelayView struct {
 	Online bool
 }
 type MeshView struct {
+	Revoked                                     bool     `json:",omitempty"`
+	SharedAll                                   []Prefix `json:",omitempty"`
 	Admin                                       bool
 	Managed                                     bool
 	Running, VirtualReady, AutoStart            bool
@@ -45,6 +47,7 @@ type meshManager struct {
 	managed     bool
 	revoked     bool
 	syncProblem string
+	open        func(MeshConfig) (*meshNetwork, error) // replaced in tests
 }
 
 func meshFingerprint(key [32]byte) string {
@@ -53,7 +56,7 @@ func meshFingerprint(key [32]byte) string {
 }
 func (m *meshManager) view() MeshView {
 	c := m.c
-	s := MeshView{Managed: m.managed, Admin: m.managed && !m.revoked && c.Admin, AutoStart: c.AutoStart, Running: m.net != nil, Name: c.Name, Listen: c.Listen, Problem: m.problem, Endpoints: c.Endpoints}
+	s := MeshView{Revoked: m.managed && m.revoked, SharedAll: c.SharedAll, Managed: m.managed, Admin: m.managed && !m.revoked && c.Admin, AutoStart: c.AutoStart, Running: m.net != nil, Name: c.Name, Listen: c.Listen, Problem: m.problem, Endpoints: c.Endpoints}
 	if !c.Address.IsValid() {
 		return s
 	}
@@ -77,7 +80,7 @@ func (m *meshManager) view() MeshView {
 		s.Relays = append(s.Relays, MeshRelayView{h, m.net != nil && m.net.relays[i].Online()})
 	}
 	for i, spec := range c.Peers {
-		v := MeshPeerView{Name: spec.Name, Address: spec.Address.String(), Fingerprint: meshFingerprint(spec.Key), Path: "offline", Shared: spec.Shared, Accepted: spec.Accepted}
+		v := MeshPeerView{Name: spec.Name, Address: spec.Address.String(), Fingerprint: meshFingerprint(spec.Key), Path: "offline", Shared: c.sharedWith(spec), Accepted: spec.Accepted}
 		if n := m.net; n != nil {
 			p := n.peers[i]
 			p.mu.RLock()
@@ -143,25 +146,32 @@ func (m *meshManager) stop() {
 		m.net = nil
 	}
 }
-func (p *profile) setupMesh(dir string) {
-	m := &p.mesh
+
+// load reads the saved identity without starting the network.
+func (m *meshManager) load(dir string) error {
 	m.dir = dir
 	c, e := loadMesh(m.groupDir())
 	if e == nil && c.Address.IsValid() {
 		if len(c.Relays) != 1 {
-			m.problem = "Hub 设备配置不完整"
-			return
+			return errors.New("Hub 设备配置不完整")
 		}
 		m.managed = true
 	} else if e == nil {
 		c, e = loadMesh(dir)
 	}
 	if e != nil {
+		return e
+	}
+	m.c = c
+	return nil
+}
+func (p *profile) setupMesh(dir string) {
+	m := &p.mesh
+	if e := m.load(dir); e != nil {
 		m.problem = e.Error()
 		return
 	}
-	m.c = c
-	if c.AutoStart {
+	if m.c.AutoStart {
 		p.restored = true
 		if err := p.upMesh(); err != nil {
 			m.problem = err.Error()
@@ -176,7 +186,11 @@ func (p *profile) upMesh() error {
 	if err := p.checkMeshStart(); err != nil {
 		return err
 	}
-	n, e := openMeshNetwork(m.c)
+	open := m.open
+	if open == nil {
+		open = openMeshNetwork
+	}
+	n, e := open(m.c)
 	if e != nil {
 		m.problem = e.Error()
 		return e
@@ -207,7 +221,7 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 	if len(args) == 0 {
 		return MeshView{}, errors.New("请使用 mesh status、init、card、add、up 或 down")
 	}
-	if args[0] == "join" || args[0] == "leave" || args[0] == "forget" || args[0] == "rename" {
+	if args[0] == "join" || args[0] == "leave" || args[0] == "forget" || args[0] == "rename" || args[0] == "hub" {
 		if e := p.groupCommand(args); e != nil {
 			return MeshView{}, e
 		}

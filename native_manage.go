@@ -64,7 +64,7 @@ func (s *desktopUI) managePage(c *ui.Context) {
 				hero(c, iconHub, c.Theme().Accent)
 				beside(c, func() {
 					ui.Text(c, "管理自建 Hub").FontSize(18).FontWeight(650)
-					muted(c, "查看成员、管理邀请，或使用管理码连接其他 Hub。")
+					muted(c, "用于重置管理码、旧版双端管理，或远程管理其他 Hub。输入管理码不会让本机加入网络。")
 				})
 				if v := s.state.Mesh; v != nil && v.Managed {
 					if v.Admin {
@@ -76,7 +76,7 @@ func (s *desktopUI) managePage(c *ui.Context) {
 				s.btn(c, "login-hub", "输入管理码", "primary", s.loginHub)
 			})
 		})
-		muted(c, "新设备在「概览」粘贴邀请码或管理码即可加入。")
+		muted(c, "要让本机加入网络，请在「设备」粘贴邀请码或管理码。")
 		return
 	}
 
@@ -93,7 +93,7 @@ func (s *desktopUI) managePage(c *ui.Context) {
 				muted(c, fmt.Sprintf("已加入 %d / 17 台设备", len(m.Members)))
 				if m.TimedEnrollment {
 					if len(m.Members) > 0 || s.deviceHub {
-						s.btn(c, "group-invite", "邀请设备", "primary", func() { s.inviteDevice(s.deviceHub, "") })
+						s.btn(c, "group-invite", "添加设备", "primary", func() { s.runHub(quickInvite, "", s.deviceHub) })
 					}
 					s.more(c, "admin-options", "管理选项", func(menu *ui.Menu) {
 						if menu.Item("旧版双端管理").Chosen() {
@@ -122,26 +122,18 @@ func (s *desktopUI) managePage(c *ui.Context) {
 			if !m.TimedEnrollment {
 				muted(c, "请升级 Hub 后使用限时邀请。")
 			}
-			for _, invite := range m.Invitations {
-				line(c)
-				row(c, func() {
-					group(c, func() {
-						body(c, fmt.Sprintf("邀请 %s · 剩余 %d 次", invite.ID, invite.Remaining))
-						muted(c, "到期 "+time.Unix(invite.Expires, 0).Local().Format("01-02 15:04:05"))
-					})
-					s.btn(c, "renew-"+invite.ID, "重新生成", "", func() { s.inviteDevice(s.deviceHub, invite.ID) })
-					s.btn(c, "revoke-"+invite.ID, "撤销", "danger", func() {
-						s.ask("撤销邀请？", "未使用的次数将失效，已加入的成员保留。", "撤销邀请", true, nil, func([]string) { s.hubCommand("revoke-"+invite.ID, "") })
-					})
-				})
-			}
+			s.invitations(c, m, s.deviceHub)
 			for _, v := range m.Members {
 				line(c)
 				row(c, func() {
+					own := s.state.Mesh != nil && s.state.Mesh.Managed && s.state.Mesh.Fingerprint == meshFingerprint(v.Key)
 					tile(c, iconPC, 36, c.Theme().Accent)
 					beside(c, func() {
 						row(c, func() {
 							ui.Text(c, v.Name).FontWeight(600).SingleLine().Shrink(1).MinWidth(0).Tooltip(v.Name)
+							if own {
+								tag(c, "本机", true)
+							}
 							if v.Admin {
 								tag(c, "管理员", true)
 							} else {
@@ -150,23 +142,20 @@ func (s *desktopUI) managePage(c *ui.Context) {
 						})
 						detail := v.Address.String()
 						if m.GroupAdmin {
-							seen := "暂无记录"
-							if t := m.LastSeen[v.Address.String()]; t > 0 {
-								seen = time.Unix(t, 0).Local().Format("2006-01-02 15:04:05")
-							}
-							detail += "  ·  最后在线 " + seen
+							detail += "  ·  最后在线 " + lastSeen(m, v)
 						}
 						muted(c, detail)
 					})
+					if own {
+						return // use 退出网络 on the device page
+					}
 					if v.Admin {
-						s.btn(c, v.DemoteAction(), "取消管理员", "quiet", func() {
-							s.ask("撤销管理权限？", v.Name+" · "+v.Address.String()+"\n保留成员身份。持有管理码仍可重新取得权限，必要时请重置管理码。", "撤销管理权限", true, nil, func([]string) { s.hubCommand(v.DemoteAction(), "") })
-						})
+						s.btn(c, v.DemoteAction(), "取消管理员", "quiet", func() { s.changeRole(v, s.deviceHub) })
+					} else if m.Promotion {
+						s.btn(c, v.PromoteAction(), "设为管理员", "quiet", func() { s.changeRole(v, s.deviceHub) })
 					}
 					if m.GroupAdmin {
-						s.btn(c, v.RemoveAction(), "移除", "danger", func() {
-							s.ask("移除设备？", v.Name+" · "+v.Address.String()+"\n指纹 "+meshFingerprint(v.Key)+"\n将撤销设备身份并释放地址。其他成员同步后断开与它的连接。持有管理码仍可加入，必要时请先重置管理码。", "移除设备", true, nil, func([]string) { s.hubCommand(v.RemoveAction(), "") })
-						})
+						s.btn(c, v.RemoveAction(), "移除", "danger", func() { s.removeMember(v, s.deviceHub) })
 					}
 				})
 			}
@@ -196,6 +185,13 @@ func (s *desktopUI) managePage(c *ui.Context) {
 		}
 	})
 	muted(c, "每 5 秒刷新。流量仅统计本次连接经 Hub 成功中继的数据。退出管理会清除本机保存的管理码，不会退出网络。")
+}
+
+func lastSeen(m *relay.Management, v relay.Member) string {
+	if t := m.LastSeen[v.Address.String()]; t > 0 {
+		return time.Unix(t, 0).Local().Format("2006-01-02 15:04")
+	}
+	return "暂无记录"
 }
 
 func hubMetric(c *ui.Context, label, value string) {
@@ -272,7 +268,7 @@ func (s *desktopUI) hubSlot(c *ui.Context, slot relay.SlotStatus) {
 }
 
 func (s *desktopUI) loginHub() {
-	s.ask("连接 Hub 管理", "管理码加密保存在当前 Windows 账户下。共用电脑请选择「仅本次」。退出管理会清除已保存的管理码。",
+	s.ask("连接 Hub 管理", "仅用于管理，不会让本机加入网络。管理码加密保存在当前 Windows 账户下。共用电脑请选择「仅本次」。退出管理会清除已保存的管理码。",
 		"连接", false, []inputField{
 			{Label: "Hub 管理码", Placeholder: "粘贴以 xna1. 开头的管理码", Secret: true},
 			{Label: "登录方式", Value: "记住管理码", Choices: []string{"记住管理码", "仅本次"}},
@@ -296,6 +292,8 @@ func (s *desktopUI) hubCommand(action, slot string) {
 	s.runHub(action, slot, s.deviceHub)
 }
 func (s *desktopUI) runHub(action, slot string, device bool) {
+	// On the device page an administrator acts with this device's own role.
+	fleet := device && s.page != "hub"
 	fetch := s.hubBackend(device)
 	var result relay.Management
 	var saveFailed bool
@@ -312,15 +310,18 @@ func (s *desktopUI) runHub(action, slot string, device bool) {
 		// them in the management snapshot used for rendering or polling.
 		invite := result.Invite
 		result.Invite = ""
-		s.hub, s.hubProblem, s.deviceHub = &result, "", device
+		if fleet {
+			s.fleet = &result
+		} else {
+			s.hub, s.hubProblem, s.deviceHub = &result, "", device
+		}
 		if strings.HasPrefix(action, "issue-") {
 			if len(result.Invitations) == 0 || !strings.HasPrefix(invite, relay.GroupPrefix) {
 				s.toast("未收到有效邀请，请升级 Hub")
 				return
 			}
 			item := result.Invitations[len(result.Invitations)-1]
-			s.reveal("组网邀请码", fmt.Sprintf("可使用 %d 次。设备加入后长期有效。请私下分享，此码仅显示一次。", item.Remaining), invite)
-			s.modal.expires = item.Expires
+			s.showInvite(item, invite, device)
 			return
 		}
 		if action == "rotate-admin" || action == "rotate-revoke" {
@@ -336,7 +337,7 @@ func (s *desktopUI) runHub(action, slot string, device bool) {
 		}
 		if slot == "" {
 			if action != "status" {
-				s.toast("Hub 状态已更新")
+				s.toast("已更新")
 			}
 			return
 		}
@@ -348,7 +349,7 @@ func (s *desktopUI) preferenceCards(c *ui.Context) {
 	p := s.prefs
 	note(c, p.Problem)
 	card(c, func() {
-		title(c, "连接与启动")
+		title(c, "启动")
 		setting := func(key, label, help string, value *bool, locked bool) {
 			line(c)
 			s.option(c, key, label, help, *value, locked, func(next bool) {
@@ -358,14 +359,47 @@ func (s *desktopUI) preferenceCards(c *ui.Context) {
 			})
 		}
 		locked := s.service.Installed
-		setting("remember", "记住网络并自动加入", "仅为当前 Windows 用户加密保存双端网络的设备名称和邀请码。", &p.Remember, locked)
-		setting("remember-routes", "记住网段授权", "保存双端网络的共享、接入与映射，重启后自动恢复这些授权。", &p.RememberRoutes, locked || !p.Remember)
-		setting("auto-start", "登录 Windows 后启动", "以当前用户权限启动桌面端。创建虚拟网卡仍需管理员权限。", &p.AutoStart, false)
+		if s.dualUsed() {
+			setting("remember", "记住网络并自动加入", "仅为当前 Windows 用户加密保存双端网络的设备名称和邀请码。", &p.Remember, locked)
+			setting("remember-routes", "记住网段授权", "保存双端网络的共享、接入与映射，重启后自动恢复这些授权。", &p.RememberRoutes, locked || !p.Remember)
+		}
+		setting("auto-start", "登录 Windows 后启动", "以当前用户权限启动桌面端。没有安装开机服务时，连接网络仍需管理员权限。", &p.AutoStart, false)
 		setting("tray", "关闭窗口时最小化到托盘", "保持组网连接。要结束程序，请从系统托盘选择退出。", &p.Tray, false)
 	})
 	s.serviceCard(c)
-	muted(c, "主动断开双端网络会清除桌面端的入网信息与授权。多设备网络的自动启动请在「多设备组网」中设置。")
+	if s.dualUsed() {
+		muted(c, "主动断开双端网络会清除桌面端的入网信息与授权。")
+	}
+	s.advancedCard(c)
 	s.aboutCard(c)
+}
+
+func (s *desktopUI) advancedCard(c *ui.Context) {
+	card(c, func() {
+		row(c, func() { disclosure(c, "advanced", "高级选项", "Hub 管理、手动组网", &s.showAdvanced) })
+		if !s.showAdvanced {
+			return
+		}
+		line(c)
+		row(c, func() {
+			group(c, func() {
+				ui.Text(c, "Hub 管理").FontWeight(550)
+				muted(c, "重置管理码、旧版双端管理，或用管理码远程管理 Hub。")
+			})
+			s.btn(c, "open-hub", "打开 Hub 管理", "", func() { s.goPage("hub") })
+		})
+		if m := s.state.Mesh; m != nil && m.Managed || s.service.Installed {
+			return
+		}
+		line(c)
+		row(c, func() {
+			group(c, func() {
+				ui.Text(c, "手动组网").FontWeight(550)
+				muted(c, "没有 Hub 时，设备之间互换设备卡直接连接。")
+			})
+			s.btn(c, "open-mesh", "打开手动组网", "", func() { s.goPage("mesh") })
+		})
+	})
 }
 
 func (s *desktopUI) aboutCard(c *ui.Context) {
@@ -409,6 +443,7 @@ func (s *desktopUI) savePreferences(p Preferences) {
 
 func (s *desktopUI) serviceCard(c *ui.Context) {
 	svc := s.service
+	hubMember := s.state.Mesh != nil && s.state.Mesh.Managed && !s.state.Mesh.Revoked
 	card(c, func() {
 		row(c, func() {
 			title(c, "Windows 开机服务")
@@ -447,13 +482,26 @@ func (s *desktopUI) serviceCard(c *ui.Context) {
 
 		row(c, func() {
 			group(c, func() {
-				if svc.Installed {
+				switch {
+				case svc.Mesh:
+					muted(c, "登录 Windows 前自动连接，桌面端无需管理员权限。升级 X-Net 后请卸载并重新安装，网络和授权会保留。")
+				case svc.Installed:
 					muted(c, "服务独立运行。更换网络或修改共享前，请先卸载服务。")
-				} else {
-					muted(c, "仅支持双端网络。以管理员身份加入并记住网络后，可启用登录前组网。")
+				case hubMember:
+					muted(c, "电脑重启后无需登录即可连接，适合无人值守的电脑。安装时需以管理员身份运行 X-Net。")
+				default:
+					muted(c, "先加入网络，再安装服务。安装后，电脑重启时无需登录即可连接。")
 				}
 			})
 			switch {
+			case svc.Mesh:
+				s.btn(c, "uninstall-service", "卸载服务", "danger", func() {
+					s.ask("卸载服务？", "网络身份、虚拟 IP 和授权会交还桌面端继续使用。之后需要打开 X-Net 才能连接。", "卸载服务", true, nil, func([]string) { s.changeService("uninstall", "已卸载服务，由桌面端继续连接") })
+				})
+			case !svc.Installed && hubMember:
+				s.btn(c, "install-service", "安装服务", "", func() {
+					s.ask("安装开机服务？", "服务以系统身份在登录前连接当前网络，并接管本机身份和网段共享。你仍可在「设备」中照常管理。", "安装服务", false, nil, func([]string) { s.changeService("install", "已安装服务，重启后自动连接") })
+				})
 			case svc.Installed:
 				s.btn(c, "uninstall-service", "卸载服务", "danger", func() {
 					s.ask("卸载服务？", "将停止开机组网并清除服务授权。继续使用桌面组网时需重新输入邀请码。",

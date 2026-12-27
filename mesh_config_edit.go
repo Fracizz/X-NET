@@ -131,6 +131,9 @@ func (c *MeshConfig) edit(args []string) error {
 		if remove && len(args) != 2 || !remove && len(args) != 3 {
 			return errors.New("请指定对端虚拟 IP，修改授权时需提供网段")
 		}
+		if args[1] == "all" && (args[0] == "share" || args[0] == "unshare") {
+			return c.shareAll(args[2], args[0] == "share")
+		}
 		ip, err := netip.ParseAddr(args[1])
 		if err != nil {
 			return errors.New("请输入设备虚拟 IP")
@@ -150,6 +153,9 @@ func (c *MeshConfig) edit(args []string) error {
 		peer := &c.Peers[idx]
 		switch args[0] {
 		case "share", "unshare":
+			if slices.Contains(c.SharedAll, prefix) {
+				return errors.New("该网段已共享给全部设备，请先撤销全部共享")
+			}
 			peer.Shared = setMeshPrefix(peer.Shared, prefix, args[0] == "share")
 		case "accept", "drop":
 			peer.Accepted = setMeshPrefix(peer.Accepted, prefix, args[0] == "accept")
@@ -158,6 +164,29 @@ func (c *MeshConfig) edit(args []string) error {
 		return nil
 	}
 	return errors.New("组网配置指令或参数错误")
+}
+
+// shareAll replaces narrower grants that the new range already covers.
+func (c *MeshConfig) shareAll(cidr string, on bool) error {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return errors.New("请输入规范的 IPv4 私网 CIDR")
+	}
+	if !on && !slices.Contains(c.SharedAll, prefix) {
+		return errors.New("该网段没有共享给全部设备")
+	}
+	c.SharedAll = setMeshPrefix(c.SharedAll, prefix, on)
+	if on {
+		for i := range c.Peers {
+			c.Peers[i].Shared = slices.DeleteFunc(slices.Clone(c.Peers[i].Shared), func(r Prefix) bool {
+				return prefix.Bits() <= r.Bits() && prefix.Contains(r.Addr())
+			})
+			if len(c.Peers[i].Shared) == 0 {
+				c.Peers[i].Shared = nil
+			}
+		}
+	}
+	return nil
 }
 
 func setMeshPrefix(list []Prefix, prefix Prefix, on bool) []Prefix {

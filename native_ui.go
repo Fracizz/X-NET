@@ -56,6 +56,10 @@ type desktopUI struct {
 	chosen                             string
 	groupInput, groupError             string
 	failed, showDetails, showLinks     bool
+	showAdvanced, fleetPolling         bool
+	// fleet is the Hub's view of this network, read with this device's own
+	// administrator role. Hub management by code keeps its state in hub.
+	fleet *relay.Management
 }
 
 func newDesktopUI(ctx context.Context, b desktopBackend) *desktopUI {
@@ -80,6 +84,7 @@ func (s *desktopUI) start() {
 			if s.hubSaved && s.choosing() && (m == nil || m.Address == "" && m.Problem == "") {
 				s.goPage("hub")
 			}
+			s.pollFleet()
 		})
 	}()
 }
@@ -102,7 +107,31 @@ func (s *desktopUI) install(v uiSnapshot) {
 			s.dismiss()
 		}
 	}
+	if after == nil || !after.Admin || before == nil || before.Fingerprint != after.Fingerprint {
+		s.fleet = nil
+	}
 	s.state, s.prefs, s.service = v.state, v.prefs, v.service
+}
+
+// pollFleet refreshes roles, invitations and last contact for an administrator.
+// The devices themselves come from this machine and stay visible without it.
+func (s *desktopUI) pollFleet() {
+	m := s.state.Mesh
+	if s.busy || s.fleetPolling || s.page != "overview" || m == nil || !m.Managed || !m.Admin {
+		return
+	}
+	s.fleetPolling = true
+	n := s.generation
+	go func() {
+		v, err := s.backend.HubDevice(s.ctx, "status")
+		s.post(func() {
+			s.fleetPolling = false
+			if m := s.state.Mesh; err == nil && n == s.generation && m != nil && m.Admin {
+				v.Invite = ""
+				s.fleet = &v
+			}
+		})
+	}()
 }
 
 // All asynchronous results enter the view on MyGo's UI thread. A slow poll
@@ -123,6 +152,9 @@ func (s *desktopUI) poll(hub bool) {
 				}
 			})
 		}()
+	}
+	if hub {
+		s.pollFleet()
 	}
 	if hub && !s.hubPolling && s.page == "hub" && s.hub != nil {
 		s.hubPolling = true
@@ -213,6 +245,7 @@ func (s *desktopUI) goPage(name string) {
 	s.legacyHub = false
 	s.notice = ""
 	s.groupInput, s.groupError = "", ""
+	s.pollFleet()
 	if name == "hub" && s.hub == nil && !s.busy && !s.hubLoggedOut {
 		if s.hubSaved {
 			s.runHub("status", "", false)
@@ -244,6 +277,7 @@ type nativeForm struct {
 	fields                                        []inputField
 	expires                                       int64
 	danger, copyOnly, copied                      bool
+	invite                                        *shownInvite
 	onSubmit                                      func([]string)
 }
 
@@ -301,6 +335,9 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 				}
 			})
 		}
+		if m.invite != nil {
+			s.inviteProgress(c, m)
+		}
 		if m.expires > 0 {
 			left := max(int64(0), m.expires-time.Now().Unix())
 			if left == 0 {
@@ -323,17 +360,20 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 				s.btn(c, "close-expired", "关闭", "", s.dismiss)
 				return
 			}
-			if m.secret != "" {
+			if m.secret != "" || m.invite != nil {
 				label = "关闭"
 			}
 			s.btn(c, "cancel", label, "", s.dismiss)
+			if m.invite != nil && m.secret == "" {
+				return
+			}
 			if m.secret != "" {
 				copyLabel := "复制"
 				if m.copyOnly {
 					copyLabel = "复制配对码"
-					if m.copied {
-						copyLabel = "已复制，再次复制"
-					}
+				}
+				if m.copied {
+					copyLabel = "已复制，再次复制"
 				}
 				s.btn(c, "copy-secret", copyLabel, "primary", func() {
 					c.WriteClipboardThen(m.secret, func(err error) {
@@ -344,7 +384,7 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 							s.showError(err)
 							return
 						}
-						if m.copyOnly {
+						if m.copyOnly || m.invite != nil {
 							m.copied = true
 							return
 						}
@@ -377,16 +417,24 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 	}
 }
 
-var nativePages = []struct {
-	section, id, label string
-	icon               *ui.SVG
-}{
-	{"组网", "overview", "概览", iconPC},
-	{"", "mesh", "多设备组网", iconMesh},
-	{"", "network", "共享网段", iconNetwork},
-	{"工具", "ai", "AI 调度", iconTerminal},
-	{"", "hub", "Hub 管理", iconHub},
-	{"", "settings", "设置", iconSettings},
+type nativePage struct {
+	id, label string
+	icon      *ui.SVG
+}
+
+var nativePages = []nativePage{
+	{"overview", "设备", iconMesh},
+	{"network", "共享网段", iconNetwork}, // A/B mode only
+	{"ai", "AI 调度", iconTerminal},
+	{"settings", "设置", iconSettings},
+}
+
+// Rarely needed pages are opened from the settings.
+var advancedPages = map[string]string{"hub": "Hub 管理", "mesh": "手动组网"}
+
+// dualUsed keeps the A/B controls for people who still rely on that mode.
+func (s *desktopUI) dualUsed() bool {
+	return !dualIdle(s.state) || s.prefs.Remember || s.service.Installed && !s.service.Mesh
 }
 
 const pageWidth = 1080
@@ -418,8 +466,8 @@ func (s *desktopUI) view(c *ui.Context) {
 				ui.Text(c, "X-Net").Bold().FontSize(18)
 			})
 			for _, p := range nativePages {
-				if p.section != "" {
-					ui.Text(c, p.section).FontSize(12).TextColor(t.TextMuted).Padding(10, 10, 4, 10)
+				if p.id == "network" && s.page != "network" && !s.dualUsed() {
+					continue
 				}
 				if p.id == "settings" {
 					spacer(c)
@@ -429,7 +477,7 @@ func (s *desktopUI) view(c *ui.Context) {
 					s.goPage(p.id)
 				}
 				color := t.Text
-				if p.id == s.page {
+				if p.id == s.page || p.id == "settings" && advancedPages[s.page] != "" {
 					color = t.Accent
 					b.Background(t.Surface).Shadow(0, 1, 2, 0, ui.RGBA(24, 40, 80, 0.10))
 				} else if b.Hovered() {
@@ -444,7 +492,7 @@ func (s *desktopUI) view(c *ui.Context) {
 			if online {
 				status = s.state.Address
 			}
-			if s.service.Installed {
+			if s.service.Installed && !s.service.Mesh {
 				name, status, online = "开机服务", s.service.State, s.service.Running
 			}
 			if m != nil && m.Managed && !running && s.choosing() {
@@ -463,6 +511,9 @@ func (s *desktopUI) view(c *ui.Context) {
 				heading = p.label
 			}
 		}
+		if title := advancedPages[s.page]; title != "" {
+			heading = title
+		}
 		summary := ""
 		act, page := s.dualActions, s.dualPage
 		switch {
@@ -471,8 +522,8 @@ func (s *desktopUI) view(c *ui.Context) {
 		case s.page == "ai":
 			act, page = nil, s.aiPage
 			summary = "配对后，AI 可以在另一台电脑上执行任务、传输文件。"
-		case s.page == "overview" && s.choosing() && (m == nil || !m.Managed):
-			heading = "开始多设备组网"
+		case s.page == "overview" && s.choosing() && (m == nil || !m.Managed || m.Revoked):
+			heading = "加入网络"
 			act, page = nil, s.meshJoinPage
 		case s.page == "mesh" || running || (s.page == "overview" && s.choosing()):
 			act, page = s.meshActions, s.meshPage

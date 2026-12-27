@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,28 @@ import (
 
 const serviceName = "XNetTunnel"
 
+// The registered argument tells the desktop which mode the service runs. The
+// service directory itself cannot be read without elevation.
+const runDual, runMesh = "run", "run-mesh"
+
+// serviceCall forwards a command to a boot service that owns the Hub network.
+// The second result is false if the current user's own process should handle it.
+func serviceCall(args []string) (json.RawMessage, bool, error) {
+	st, err := queryService()
+	if err != nil || !st.Mesh {
+		return nil, false, nil
+	}
+	if !serviceAccepts(args) {
+		return nil, true, errors.New("开机服务正在管理 Hub 网络，请先卸载服务再使用此功能")
+	}
+	dir, err := serviceDir()
+	if err != nil {
+		return nil, true, err
+	}
+	raw, err := control.CallService(dir, args)
+	return raw, true, err
+}
+
 func serviceDir() (string, error) {
 	root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 	if err != nil {
@@ -37,7 +60,7 @@ func queryService() (ServiceStatus, error) {
 		return ServiceStatus{}, err
 	}
 	defer windows.CloseServiceHandle(scm)
-	handle, err := windows.OpenService(scm, windows.StringToUTF16Ptr(serviceName), windows.SERVICE_QUERY_STATUS)
+	handle, err := windows.OpenService(scm, windows.StringToUTF16Ptr(serviceName), windows.SERVICE_QUERY_STATUS|windows.SERVICE_QUERY_CONFIG)
 	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return ServiceStatus{State: "未安装"}, nil
 	}
@@ -62,7 +85,10 @@ func queryService() (ServiceStatus, error) {
 		state = "正在停止"
 	}
 	status := ServiceStatus{Installed: true, Running: q.State == svc.Running, State: state}
-	if status.Running && windows.GetCurrentProcessToken().IsElevated() {
+	if cfg, err := s.Config(); err == nil {
+		status.Mesh = strings.HasSuffix(cfg.BinaryPathName, " service "+runMesh)
+	}
+	if !status.Mesh && status.Running && windows.GetCurrentProcessToken().IsElevated() {
 		if dir, e := serviceDir(); e == nil && sameInstaller(dir) {
 			status.readReport(filepath.Join(dir, "status.json"), q.ProcessId)
 		}
@@ -92,7 +118,26 @@ func desktopAllowed() error {
 
 func (p *Panel) ServiceStatus() (ServiceStatus, error) { return queryService() }
 func (p *Panel) ServiceAction(action string) (ServiceStatus, error) {
-	return p.profile.changeService(action)
+	st, err := p.profile.changeService(action)
+	if err == nil && action == "uninstall" {
+		err = p.profile.resumeMesh()
+	}
+	return st, err
+}
+
+// resumeMesh continues on the desktop with the network handed back.
+func (p *profile) resumeMesh() error {
+	p.mesh.mu.Lock()
+	defer p.mesh.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.mesh.managed || !p.mesh.c.AutoStart {
+		return nil
+	}
+	if err := p.upMesh(); err != nil {
+		return fmt.Errorf("服务已卸载，网络身份和授权已交还桌面，但未能启动：%w", err)
+	}
+	return nil
 }
 
 func serviceCommand(args []string) error {
@@ -100,12 +145,12 @@ func serviceCommand(args []string) error {
 		return errors.New("用法：x-net service install|status|uninstall")
 	}
 	switch args[0] {
-	case "run":
+	case runDual, runMesh:
 		ok, err := svc.IsWindowsService()
 		if err != nil || !ok {
 			return errors.New("仅供 Windows 服务管理器调用")
 		}
-		return svc.Run(serviceName, tunnelService{})
+		return svc.Run(serviceName, tunnelService{mesh: args[0] == runMesh})
 	case "status":
 		s, err := queryService()
 		if err != nil {
@@ -124,7 +169,11 @@ func serviceCommand(args []string) error {
 			return errors.New("请先从托盘退出 X-Net 及本机 daemon，或直接从设置管理服务")
 		}
 		defer lock.Close()
-		st, err := newProfile(newDesk(), dir).changeService(args[0])
+		p := newProfile(newDesk(), dir)
+		if err := p.mesh.load(dir); err != nil {
+			return err
+		}
+		st, err := p.changeService(args[0])
 		if err != nil {
 			return err
 		}
@@ -134,6 +183,8 @@ func serviceCommand(args []string) error {
 }
 
 func (p *profile) changeService(action string) (ServiceStatus, error) {
+	p.mesh.mu.Lock()
+	defer p.mesh.mu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !windows.GetCurrentProcessToken().IsElevated() {
@@ -151,10 +202,14 @@ func (p *profile) changeService(action string) (ServiceStatus, error) {
 	switch action {
 	case "install":
 		if err = desktopAllowed(); err == nil {
-			err = p.installService(m, dir)
+			if p.mesh.managed {
+				err = p.installMeshService(m, dir)
+			} else {
+				err = p.installService(m, dir)
+			}
 		}
 	case "uninstall":
-		err = removeService(m, dir)
+		err = p.removeService(m, dir)
 	default:
 		return ServiceStatus{}, errors.New("不支持的服务操作")
 	}
@@ -238,7 +293,7 @@ func (p *profile) installService(m *mgr.Mgr, dir string) (err error) {
 	s, err := m.CreateService(serviceName, exe, mgr.Config{
 		DisplayName: "X-Net Tunnel", Description: "X-Net 虚拟网络与已授权网段",
 		StartType: mgr.StartAutomatic, ErrorControl: mgr.ErrorNormal,
-	}, "service", "run")
+	}, "service", runDual)
 	if err != nil {
 		return err
 	}
@@ -304,7 +359,107 @@ func stopService(s *mgr.Service) error {
 	return waitService(s, svc.Stopped)
 }
 
-func removeService(m *mgr.Mgr, dir string) error {
+// installMeshService moves the Hub identity and its grants to the service.
+// Two processes must never use one identity, so exactly one copy remains.
+func (p *profile) installMeshService(scm *mgr.Mgr, dir string) (err error) {
+	m := &p.mesh
+	if m.revoked || !m.c.Address.IsValid() {
+		return errors.New("请先加入 Hub 网络，再安装开机服务")
+	}
+	if err = createServiceDir(dir); err != nil {
+		return fmt.Errorf("创建专用服务目录失败：%w", err)
+	}
+	store := meshManager{dir: dir}
+	exe, owner := serviceBinary(dir), filepath.Join(dir, "owner.sid")
+	installed, running := false, m.net != nil
+	defer func() {
+		if installed {
+			return
+		}
+		err = errors.Join(err, os.RemoveAll(store.groupDir()), removeFiles(exe, owner, dir))
+		if running {
+			err = errors.Join(err, p.upMesh())
+		}
+	}()
+	next := m.c
+	next.AutoStart = true
+	if err = saveMesh(store.groupDir(), MeshConfig{}, next); err != nil {
+		return err
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(owner, []byte(user.User.Sid.String()), 0600); err != nil {
+		return err
+	}
+	if err = copyServiceBinary(exe); err != nil {
+		return err
+	}
+	s, err := scm.CreateService(serviceName, exe, mgr.Config{
+		DisplayName: "X-Net Tunnel", Description: "X-Net 虚拟网络与已授权网段",
+		StartType: mgr.StartAutomatic, ErrorControl: mgr.ErrorNormal,
+	}, "service", runMesh)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	restart := mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: 5 * time.Second}
+	err = s.SetRecoveryActions([]mgr.RecoveryAction{restart, restart, restart}, 86400)
+	if err == nil {
+		m.stop()
+		err = s.Start()
+	}
+	if err == nil {
+		err = waitService(s, svc.Running)
+	}
+	if err != nil {
+		if e := stopService(s); e != nil {
+			installed, running = true, false
+			return errors.Join(err, e, errors.New("服务状态异常，请检查并卸载"))
+		}
+		return errors.Join(fmt.Errorf("服务启用失败，网络仍由桌面管理：%w", err), s.Delete())
+	}
+	installed = true
+	manual, err := loadMesh(m.dir)
+	if err == nil {
+		err = saveMesh(m.groupDir(), m.c, MeshConfig{})
+	}
+	if err != nil {
+		return fmt.Errorf("开机服务已启用，但未能清除桌面端的旧副本：%w", err)
+	}
+	m.c, m.managed, m.problem = manual, false, ""
+	return nil
+}
+
+func removeFiles(paths ...string) (err error) {
+	for _, path := range paths {
+		if e := os.Remove(path); e != nil && !errors.Is(e, os.ErrNotExist) {
+			err = errors.Join(err, e)
+		}
+	}
+	return err
+}
+
+// reclaimMesh takes the network back before the service's copy is deleted.
+func (p *profile) reclaimMesh(dir string) error {
+	m := &p.mesh
+	c, err := loadMesh((&meshManager{dir: dir}).groupDir())
+	if err != nil || !c.Address.IsValid() {
+		return err // the device left the network while the service ran it
+	}
+	old, err := loadMesh(m.groupDir())
+	if err != nil {
+		return err
+	}
+	if err = saveMesh(m.groupDir(), old, c); err != nil {
+		return fmt.Errorf("未能取回网络身份，服务尚未卸载：%w", err)
+	}
+	m.c, m.managed, m.revoked, m.problem = c, true, false, ""
+	return nil
+}
+
+func (p *profile) removeService(m *mgr.Mgr, dir string) error {
 	s, err := m.OpenService(serviceName)
 	if err != nil {
 		return err
@@ -315,7 +470,8 @@ func removeService(m *mgr.Mgr, dir string) error {
 		return err
 	}
 	exe := serviceBinary(dir)
-	if !strings.EqualFold(cfg.BinaryPathName, syscall.EscapeArg(exe)+" service run") {
+	mesh := strings.EqualFold(cfg.BinaryPathName, syscall.EscapeArg(exe)+" service "+runMesh)
+	if !mesh && !strings.EqualFold(cfg.BinaryPathName, syscall.EscapeArg(exe)+" service "+runDual) {
 		return errors.New("服务路径与 X-Net 不符，已取消操作")
 	}
 	if !sameInstaller(dir) {
@@ -323,6 +479,14 @@ func removeService(m *mgr.Mgr, dir string) error {
 	}
 	if err = stopService(s); err != nil {
 		return err
+	}
+	if mesh {
+		if err = p.reclaimMesh(dir); err != nil {
+			return err
+		}
+		if err = os.RemoveAll((&meshManager{dir: dir}).groupDir()); err != nil {
+			return err
+		}
 	}
 	// Destroy the snapshot before deleting the service registration.
 	// A partial cleanup cannot reactivate grants on a later boot.
@@ -354,15 +518,53 @@ func removeService(m *mgr.Mgr, dir string) error {
 	return nil
 }
 
-type tunnelService struct{}
+type tunnelService struct{ mesh bool }
 
-func (tunnelService) Execute(_ []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
+func (t tunnelService) Execute(_ []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
 	changes <- svc.Status{State: svc.StartPending, WaitHint: 10000}
 	dir, err := serviceDir()
 	if err != nil {
 		return true, 1
 	}
+	if t.mesh {
+		user, err := os.ReadFile(filepath.Join(dir, "owner.sid"))
+		if err != nil {
+			return true, 2
+		}
+		return serveMesh(&profile{d: newDesk()}, dir, func(handle func([]string) (any, error)) (io.Closer, error) {
+			return control.ServeService(dir, string(user), handle)
+		}, requests, changes)
+	}
 	return serveTunnel(dir, requests, changes)
+}
+
+func serveMesh(p *profile, dir string, listen func(func([]string) (any, error)) (io.Closer, error), requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
+	p.mesh.mu.Lock()
+	ln, err := listen(p.serveCommand)
+	if err != nil {
+		p.mesh.mu.Unlock()
+		return true, 3
+	}
+	defer ln.Close()
+	// The first start may wait for a driver. Report progress to SCM meanwhile.
+	running := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	changes <- running
+	p.setupMesh(dir)
+	p.mesh.mu.Unlock()
+	defer p.closeMesh()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go p.keepMesh(ctx)
+	for req := range requests {
+		switch req.Cmd {
+		case svc.Interrogate:
+			changes <- running
+		case svc.Stop, svc.Shutdown:
+			changes <- svc.Status{State: svc.StopPending, WaitHint: 15000}
+			return false, 0
+		}
+	}
+	return false, 0
 }
 
 func serveTunnel(dir string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {

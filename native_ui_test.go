@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"x-net/internal/relay"
 )
 
 func nativeShot(t *testing.T, v *ui.Tester, name string) {
@@ -36,11 +37,14 @@ func TestNativePages(t *testing.T) {
 		}
 	}
 	nativeShot(t, v, "overview")
-	if !v.HasText("开始多设备组网") || !v.HasText("粘贴并加入") || !v.HasText("手动组网") ||
+	if !v.HasText("加入网络") || !v.HasText("粘贴并加入") || v.HasText("手动组网") || v.HasText("Hub 管理") || v.HasText("共享网段") ||
 		v.HasText("双端网络") || v.HasText("输入邀请码") {
 		t.Fatal(v.Texts())
 	}
-	click("多设备组网")
+	click("设置")
+	click("高级选项")
+	v.Scroll(600, 350, 0, 1000)
+	click("打开手动组网")
 	click("创建本机身份")
 	nativeShot(t, v, "init")
 	click("取消")
@@ -66,7 +70,8 @@ func TestNativePages(t *testing.T) {
 	nativeShot(t, v, "mesh-links")
 	click("AI 调度")
 	nativeShot(t, v, "ai")
-	click("Hub 管理")
+	click("设置")
+	click("打开 Hub 管理")
 	click("输入管理码")
 	click("取消")
 	click("设置")
@@ -100,6 +105,7 @@ type recordingBackend struct {
 	state State
 	calls chan string
 	check PeerCheck
+	fleet *relay.Management
 }
 
 func (b *recordingBackend) Status() State                         { return b.state }

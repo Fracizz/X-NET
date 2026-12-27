@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"time"
 )
 
@@ -62,6 +63,10 @@ func Serve(dir string, handle func([]string) (any, error)) (io.Closer, error) {
 	if err != nil {
 		return nil, err
 	}
+	return serve(ln, handle), nil
+}
+
+func serve(ln net.Listener, handle func([]string) (any, error)) io.Closer {
 	go func() {
 		slots := make(chan struct{}, 16)
 		for {
@@ -90,7 +95,7 @@ func Serve(dir string, handle func([]string) (any, error)) (io.Closer, error) {
 			}
 		}
 	}()
-	return ln, nil
+	return ln
 }
 
 func reply(value any, err error) []byte {
@@ -116,6 +121,10 @@ func Call(dir string, args []string) (json.RawMessage, error) {
 	if dir == "" {
 		return nil, errors.New("无效的配置目录")
 	}
+	return call(args, func(ctx context.Context) (net.Conn, error) { return dial(ctx, dir) })
+}
+
+func call(args []string, dial func(context.Context) (net.Conn, error)) (json.RawMessage, error) {
 	if args == nil {
 		args = []string{}
 	}
@@ -128,7 +137,7 @@ func Call(dir string, args []string) (json.RawMessage, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	defer cancel()
-	c, err := dial(ctx, dir)
+	c, err := dial(ctx)
 	if err != nil {
 		return nil, err
 	}

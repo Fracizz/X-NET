@@ -168,6 +168,7 @@ func (m *meshNetwork) updatePeers(c MeshConfig) error {
 	var peers []*meshLink
 	keys := make(map[[32]byte]*meshLink)
 	for _, spec := range c.Peers {
+		spec.Shared = c.sharedWith(spec)
 		p := m.keys[spec.Key]
 		fresh := p == nil || p.spec.Address != spec.Address
 		if fresh {

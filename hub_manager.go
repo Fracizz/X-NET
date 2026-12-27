@@ -145,17 +145,23 @@ func (m *hubManager) logout() error {
 // Use the authenticated session only after explicit confirmation. Do not
 // promote an existing member if another client joined between display and click.
 func (m *hubManager) join(p *profile) error {
+	return m.joinWith(func(code string) error {
+		p.mesh.mu.Lock()
+		defer p.mesh.mu.Unlock()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.mesh.managed && !p.mesh.revoked {
+			return errors.New("本机已加入 Hub 网络，请查看「设备」")
+		}
+		return p.groupCommand([]string{"join", code})
+	})
+}
+
+func (m *hubManager) joinWith(enroll func(string) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.code == "" {
 		return errors.New("请先连接 Hub 管理")
 	}
-	p.mesh.mu.Lock()
-	defer p.mesh.mu.Unlock()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.mesh.managed {
-		return errors.New("本机已加入 Hub 网络，请查看概览")
-	}
-	return p.groupCommand([]string{"join", m.code})
+	return enroll(m.code)
 }

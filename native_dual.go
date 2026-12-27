@@ -64,7 +64,7 @@ func dualTransport(path string) string {
 // choosing reports whether the overview should offer the ways to connect.
 func (s *desktopUI) choosing() bool {
 	m := s.state.Mesh
-	return dualIdle(s.state) && !s.service.Installed && (m == nil || !m.Running)
+	return dualIdle(s.state) && (!s.service.Installed || s.service.Mesh) && (m == nil || !m.Running)
 }
 
 func dualIdle(st State) bool { return st.Phase == "idle" || st.Phase == "" }

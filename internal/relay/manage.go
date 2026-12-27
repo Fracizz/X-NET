@@ -33,6 +33,9 @@ type Management struct {
 	GroupEnabled    bool             `json:",omitempty"`
 	Members         []Member         `json:",omitempty"`
 	Invite          string           `json:",omitempty"`
+	// Promotion is set by Hubs that can grant the role to a member and
+	// report which invitation admitted it.
+	Promotion bool `json:",omitempty"`
 }
 
 // The counters measure successfully relayed WireGuard datagrams in the
@@ -75,14 +78,12 @@ func parseAdmin(code string) (credential, error) {
 }
 
 // Pin a single self-signed certificate before sending any bearer credentials.
+// The exact fingerprint is the identity, as with an SSH host key. Its validity
+// dates add nothing, and enforcing them would cut off every device at once.
 func pinnedTLS(expected string) *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, VerifyConnection: func(cs tls.ConnectionState) error {
 		if len(cs.PeerCertificates) != 1 || pin(cs.PeerCertificates[0].Raw) != expected {
 			return errors.New("Hub 证书指纹不匹配")
-		}
-		cert := cs.PeerCertificates[0]
-		if time.Now().Before(cert.NotBefore) || time.Now().After(cert.NotAfter) {
-			return errors.New("Hub 证书不在有效期内")
 		}
 		return nil
 	}}
@@ -99,7 +100,7 @@ func supported(action string) bool {
 	if raw, ok := strings.CutPrefix(action, "revoke-"); ok {
 		return validID(raw, 16)
 	}
-	for _, prefix := range []string{"remove-", "demote-"} {
+	for _, prefix := range []string{"remove-", "demote-", "promote-"} {
 		if raw, ok := strings.CutPrefix(action, prefix); ok {
 			return validID(raw, 64)
 		}
@@ -152,6 +153,8 @@ func requestManagement(ctx context.Context, c credential, auth, action string) (
 		return out, errInviteLimit
 	case http.StatusPreconditionFailed:
 		return out, errNoAdmin
+	case http.StatusUnprocessableEntity:
+		return out, errOwnRole
 	case http.StatusForbidden:
 		return out, errors.New("管理码无效、设备无管理权限或 Hub 版本过低")
 	default:
@@ -198,6 +201,9 @@ func (h *Hub) manageHTTP(w http.ResponseWriter, r *http.Request) {
 	case errNoAdmin:
 		http.Error(w, "admin required", http.StatusPreconditionFailed)
 		return
+	case errOwnRole:
+		http.Error(w, "own role", http.StatusUnprocessableEntity)
+		return
 	}
 	if errors.Is(err, errStaleMember) {
 		http.Error(w, "stale", http.StatusConflict)
@@ -213,6 +219,8 @@ func (h *Hub) manageHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 var errStaleMember = errors.New("该设备已不在网络中，请刷新成员列表")
+
+var errOwnRole = errors.New("不能移除本机或撤销最后一个管理员，离开网络请使用「退出网络」")
 
 var errForbidden = errors.New("无管理权限")
 
@@ -253,23 +261,31 @@ func (h *Hub) manage(action, auth string) (Management, error) {
 			return Management{}, err
 		}
 		action = "status"
-	case strings.HasPrefix(action, "remove-") || strings.HasPrefix(action, "demote-"):
-		demote := strings.HasPrefix(action, "demote-")
-		i := slices.IndexFunc(h.members, func(r registration) bool { return r.RemoveAction() == action || r.DemoteAction() == action })
+	case strings.HasPrefix(action, "remove-") || strings.HasPrefix(action, "demote-") || strings.HasPrefix(action, "promote-"):
+		demote, promote := strings.HasPrefix(action, "demote-"), strings.HasPrefix(action, "promote-")
+		i := slices.IndexFunc(h.members, func(r registration) bool {
+			return r.RemoveAction() == action || r.DemoteAction() == action || r.PromoteAction() == action
+		})
 		if i < 0 || demote && !h.members[i].Admin {
 			return Management{}, errStaleMember
 		}
 		key := h.members[i].Key
+		// A device must not lock everyone out by a slip on its own row.
+		// The management code from the server can still do anything.
+		others := slices.ContainsFunc(h.members, func(r registration) bool { return r.Admin && r.Key != key })
+		if key == issuer && !promote && !(demote && others) {
+			return Management{}, errOwnRole
+		}
 		next := slices.Clone(h.members)
-		if demote {
-			next[i].Admin = false
+		if demote || promote {
+			next[i].Admin = promote
 		} else {
 			next = slices.Delete(next, i, i+1)
 		}
 		if err := h.saveGroup(next, activeInvitations(h.invitations, next, time.Now().Unix()), h.admin); err != nil {
 			return Management{}, err
 		}
-		if !demote {
+		if !demote && !promote {
 			h.revoke(key)
 		}
 		action = "status"
@@ -286,7 +302,7 @@ func (h *Hub) manage(action, auth string) (Management, error) {
 		secret = h.adminCode()
 		action = "status"
 	}
-	out := Management{TimedEnrollment: true, Invite: secret, GroupAdmin: true, LastSeen: make(map[string]int64), GroupEnabled: true, Members: h.roster(), Host: h.Codes[0].Host, Overlay: h.Codes[0].Overlay.String()}
+	out := Management{TimedEnrollment: true, Promotion: true, Invite: secret, GroupAdmin: true, LastSeen: make(map[string]int64), GroupEnabled: true, Members: h.roster(), Host: h.Codes[0].Host, Overlay: h.Codes[0].Overlay.String()}
 	for _, m := range h.members {
 		out.LastSeen[m.Address.String()] = max(m.LastSeen, h.seen[m.Key])
 	}
@@ -331,4 +347,5 @@ func (h *Hub) manage(action, auth string) (Management, error) {
 	return out, nil
 }
 
-func (m Member) DemoteAction() string { return "demote-" + hex.EncodeToString(m.Key[:]) }
+func (m Member) DemoteAction() string  { return "demote-" + hex.EncodeToString(m.Key[:]) }
+func (m Member) PromoteAction() string { return "promote-" + hex.EncodeToString(m.Key[:]) }

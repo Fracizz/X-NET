@@ -2,9 +2,13 @@ package relay
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -251,4 +255,83 @@ func TestInviteAtomicWriteAndEmptyNetwork(t *testing.T) {
 	}
 	enroll(t, root, true)
 	rejectJoin(t, issued.Invite)
+}
+
+func TestPromotionAndOwnRole(t *testing.T) {
+	h := managedHub(t)
+	a := enroll(t, h.AdminCode(), true)
+	issued := a.manage(t, "issue-5-1")
+	if !issued.Promotion {
+		t.Fatal("capability missing")
+	}
+	b := enroll(t, issued.Invite, false)
+	members := a.manage(t, "status").Members
+	if members[0].Invite != "" || members[1].Invite != issued.Invitations[0].ID {
+		t.Fatal("issuer cannot tell who used the invitation")
+	}
+	refused := func(d testDevice, action string) {
+		t.Helper()
+		if _, err := ManageDevice(t.Context(), d.code, d.key, action); !errors.Is(err, errOwnRole) {
+			t.Fatal(action, err)
+		}
+	}
+	refused(a, members[0].RemoveAction())
+	refused(a, members[0].DemoteAction())
+	if _, err := ManageDevice(t.Context(), b.code, b.key, members[1].PromoteAction()); err == nil {
+		t.Fatal("member promoted itself")
+	}
+	a.manage(t, members[1].PromoteAction())
+	reloaded, err := Load(h.path, h.Codes[0].Host)
+	if err != nil || !reloaded.members[1].Admin || reloaded.members[1].Invite == "" {
+		t.Fatal("promotion not saved", err)
+	}
+	if !h.AllowRelay(b.key, mustToken(t, b.code)) {
+		t.Fatal("promotion disconnected the device")
+	}
+	// With another administrator present, giving up the role is fine.
+	refused(b, members[1].RemoveAction())
+	a.manage(t, members[0].DemoteAction())
+	refused(b, members[1].DemoteAction())
+	// The management code from the server remains the way out.
+	if v := operation(t, h, members[1].RemoveAction()); len(v.Members) != 1 {
+		t.Fatal("recovery blocked")
+	}
+	if _, err = ManageDevice(t.Context(), b.code, b.key, "promote-"+strings.Repeat("0", 64)); err == nil {
+		t.Fatal("unknown device promoted")
+	}
+}
+
+func mustToken(t *testing.T, code string) []byte {
+	t.Helper()
+	_, _, token, err := meshrelay.DeviceCredentials(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// The pinned fingerprint identifies the Hub. Reaching the certificate's end
+// date must not disconnect every enrolled device.
+func TestPinOutlivesCertificateDates(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	old := time.Now().AddDate(-6, 0, 0)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: old, NotAfter: old.AddDate(5, 0, 0)}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}}
+	srv.StartTLS()
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+	c, err := tls.Dial("tcp", addr, pinnedTLS(pin(der)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if c, err = tls.Dial("tcp", addr, pinnedTLS(newSecret())); err == nil {
+		c.Close()
+		t.Fatal("wrong fingerprint accepted")
+	}
 }

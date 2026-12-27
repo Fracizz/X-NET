@@ -31,6 +31,9 @@ type Member struct {
 	Key     [32]byte
 	Address netip.Addr
 	Admin   bool `json:",omitempty"`
+	// The invitation that admitted this device, so its issuer can recognize
+	// an unexpected guest. An ID alone grants nothing.
+	Invite string `json:",omitempty"`
 }
 
 type registration struct {
@@ -90,7 +93,12 @@ func validateGroup(c config) error {
 	return nil
 }
 
-var ErrDeviceRemoved = errors.New("设备已被移除或凭据失效，请在本地忘记网络后重新加入")
+var ErrDeviceRemoved = errors.New("本机已被移出网络，请使用新的邀请码重新加入")
+
+var ErrGroupFull = errors.New("该 Hub 的 17 个设备位置已满")
+
+// ErrJoinDenied means the Hub answered and did not register the device.
+var ErrJoinDenied = errors.New("管理码无效或邀请已过期、撤销、用完，请核对凭据和 Hub 版本")
 
 func (m Member) RemoveAction() string { return "remove-" + hex.EncodeToString(m.Key[:]) }
 
@@ -127,6 +135,16 @@ func NewDeviceCode(invite string) (string, error) {
 	var token [32]byte
 	rand.Read(token[:])
 	return meshrelay.DeviceCode(c.Host, pin, token[:])
+}
+
+// CodeHost returns the address and certificate fingerprint of a join code.
+func CodeHost(code string) (host string, fingerprint []byte, err error) {
+	c, err := parseGroup(code)
+	if err != nil {
+		return "", nil, err
+	}
+	fingerprint, err = enc.DecodeString(c.Pin)
+	return c.Host, fingerprint, err
 }
 
 func (h *Hub) roster() []Member {
@@ -175,9 +193,16 @@ func (h *Hub) groupHTTP(w http.ResponseWriter, r *http.Request) {
 	i := slices.IndexFunc(next, func(m registration) bool { return m.Key == req.Key })
 	switch {
 	case i < 0:
-		if req.Leave || !validMember(req.Key, req.Name) || (!admin && !consumeInvitation(invites, req.Invite)) {
+		if req.Leave || !validMember(req.Key, req.Name) {
 			deny()
 			return
+		}
+		var invite string
+		if !admin {
+			if invite = consumeInvitation(invites, req.Invite); invite == "" {
+				deny()
+				return
+			}
 		}
 		if len(next) >= maxMembers {
 			http.Error(w, "full", http.StatusConflict)
@@ -187,7 +212,7 @@ func (h *Hub) groupHTTP(w http.ResponseWriter, r *http.Request) {
 		for slices.ContainsFunc(next, func(m registration) bool { return m.Address == addr }) {
 			addr = addr.Next()
 		}
-		next = append(next, registration{Member: Member{Name: req.Name, Key: req.Key, Address: addr, Admin: admin}, TokenHash: hash, LastSeen: now})
+		next = append(next, registration{Member: Member{Name: req.Name, Key: req.Key, Address: addr, Admin: admin, Invite: invite}, TokenHash: hash, LastSeen: now})
 	case !hmac.Equal(hash[:], next[i].TokenHash[:]):
 		deny()
 		return
@@ -267,12 +292,12 @@ func SyncGroup(ctx context.Context, device string, key [32]byte, name, invite st
 	switch res.StatusCode {
 	case http.StatusOK:
 	case http.StatusConflict:
-		return nil, errors.New("该 Hub 的 17 个设备位置已满")
+		return nil, ErrGroupFull
 	case http.StatusForbidden:
 		if invite == "" {
 			return nil, ErrDeviceRemoved
 		}
-		return nil, errors.New("管理码无效或邀请已过期、撤销、用完，请核对凭据和 Hub 版本")
+		return nil, ErrJoinDenied
 	default:
 		return nil, errors.New("Hub 暂时无法更新设备列表")
 	}

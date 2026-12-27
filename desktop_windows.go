@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/egoist/mygo/ui"
 	"time"
@@ -23,7 +24,32 @@ type Panel struct {
 	trayFailed atomic.Bool
 }
 
-func (p *Panel) Status() State                { v, _ := p.profile.dispatch([]string{"status"}); return v.(State) }
+// panelCall asks the boot service if it owns the network, otherwise this process.
+func panelCall[T any](p *Panel, args ...string) (T, error) {
+	var v T
+	if raw, ok, err := serviceCall(args); ok {
+		if err == nil {
+			err = json.Unmarshal(raw, &v)
+		}
+		return v, err
+	}
+	value, err := p.profile.dispatch(args)
+	if err != nil {
+		return v, err
+	}
+	return value.(T), nil
+}
+
+func (p *Panel) Status() State {
+	s, err := panelCall[State](p, "status")
+	if err != nil {
+		return State{Phase: "idle", Name: computerName(), Problem: err.Error()}
+	}
+	if s.Version != "" && s.Version != appVersion {
+		s.Problem = "开机服务仍在运行 " + s.Version + "，请在「设置」卸载后重新安装，网络和授权会保留。"
+	}
+	return s
+}
 func (p *Panel) Apply(args []string) error    { _, err := p.profile.dispatch(args); return err }
 func (p *Panel) Peers() ([]agent.Peer, error) { return agent.Peers() }
 
@@ -117,10 +143,10 @@ func desktop(p *profile) error {
 				case <-ctx.Done():
 					return
 				case <-t.C:
-					refreshHub := tick%5 == 0
 					view.post(func() {
 						if w.IsVisible() {
-							view.poll(refreshHub)
+							// Follow an invitation more closely while it is on screen.
+							view.poll(tick%5 == 0 || tick%2 == 0 && view.awaitingInvite())
 						}
 					})
 				}

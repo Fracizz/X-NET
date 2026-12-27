@@ -31,6 +31,16 @@ type MeshConfig struct {
 	Relays    []string `json:"-"`
 	Peers     []MeshPeer
 	AutoStart bool
+	// SharedAll is granted to every member, including devices that join later.
+	SharedAll []Prefix `json:",omitempty"`
+}
+
+// sharedWith is the full set of LAN ranges that one peer may use.
+func (c MeshConfig) sharedWith(p MeshPeer) []Prefix {
+	if len(c.SharedAll) == 0 {
+		return p.Shared
+	}
+	return append(slices.Clone(c.SharedAll), p.Shared...)
 }
 
 type MeshPeer struct {
@@ -192,7 +202,11 @@ func validateMesh(c MeshConfig) error {
 	}
 	ips := map[netip.Addr]bool{c.Address: true}
 	keys := map[[32]byte]bool{local: true}
-	var shared, accepted []Prefix
+	var accepted []Prefix
+	if err := check(c.SharedAll, meshOverlay); err != nil {
+		return err
+	}
+	shared := slices.Clone(c.SharedAll)
 	transports, err := c.transportAddrs()
 	if err != nil {
 		return err
@@ -218,7 +232,7 @@ func validateMesh(c MeshConfig) error {
 		if _, err := meshEndpointAddrs(p.Endpoints); err != nil {
 			return err
 		}
-		if err := check(p.Shared, meshOverlay); err != nil {
+		if err := check(c.sharedWith(p), meshOverlay); err != nil {
 			return err
 		}
 		if err := check(p.Accepted, meshOverlay); err != nil {

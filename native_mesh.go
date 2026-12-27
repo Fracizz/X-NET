@@ -15,24 +15,27 @@ func (s *desktopUI) meshJoinPage(c *ui.Context) {
 	if m != nil {
 		note(c, m.Problem)
 	}
+	if s.service.Mesh && m == nil {
+		return // the service owns the network but did not answer
+	}
 	s.groupJoinCard(c)
+	if m != nil && m.Revoked {
+		s.btn(c, "group-forget", "忘记此网络", "quiet", func() {
+			s.ask("忘记此网络？", "删除本机在该网络的身份和授权。重新加入时无需先执行此操作。", "忘记网络", true, nil, func([]string) { s.meshApply("已忘记网络", "forget") })
+		})
+	}
+	if m == nil || m.Managed || m.Address == "" {
+		return
+	}
 	card(c, func() {
 		row(c, func() {
 			tile(c, iconMesh, 40, c.Theme().Accent)
 			beside(c, func() {
 				title(c, "手动组网")
-				if m != nil && m.Address != "" {
-					muted(c, fmt.Sprintf("本机身份 %s，已添加 %d 台设备", m.Address, len(m.Peers)))
-				} else {
-					muted(c, "没有 Hub 时，可与对方互换设备卡。")
-				}
+				muted(c, fmt.Sprintf("本机身份 %s，已添加 %d 台设备", m.Address, len(m.Peers)))
 			})
-			if m != nil && m.Address != "" {
-				s.btn(c, "mesh-open", "管理设备", "quiet", func() { s.goPage("mesh") })
-				s.btn(c, "mesh-start", "启动网络", "", func() { s.meshApply("已启动多设备网络", "up") })
-			} else {
-				s.btn(c, "mesh-init", "创建本机身份", "", s.meshInit)
-			}
+			s.btn(c, "mesh-open", "管理设备", "quiet", func() { s.goPage("mesh") })
+			s.btn(c, "mesh-start", "启动网络", "", func() { s.meshApply("已启动多设备网络", "up") })
 		})
 	})
 }
@@ -144,11 +147,17 @@ func (s *desktopUI) grantArgs(peer MeshPeerView, action, prefix string) []string
 
 func (s *desktopUI) shareMeshRoute(peer MeshPeerView) {
 	args := s.grantArgs(peer, "share", "")
-	s.ask("共享网段", "仅向 "+peer.Name+"（"+peer.Address+"）授权。对方默认自动接入。单个 IP 按 /32 共享，授权会保存在本机。", "确认共享", false,
-		[]inputField{{Label: "选择或输入内网目标", Placeholder: "192.168.252.17 或 192.168.252.0/24", Candidates: s.state.Candidates}}, func(v []string) {
+	const everyone = "全部设备（含以后加入的）"
+	s.ask("共享网段", "让其他设备访问本机能到达的内网目标，默认只共享给 "+peer.Name+"（"+peer.Address+"）。对方会自动接入，单个 IP 按 /32 共享。", "确认共享", false,
+		[]inputField{{Label: "选择或输入内网目标", Placeholder: "192.168.252.17 或 192.168.252.0/24", Candidates: s.state.Candidates},
+			{Label: "共享给", Value: "仅此设备", Choices: []string{"仅此设备", everyone}}}, func(v []string) {
 			target := v[0]
 			if !strings.Contains(target, "/") {
 				target += "/32"
+			}
+			if v[1] == everyone {
+				s.meshApply("已向全部设备共享 "+target, "share", "all", target)
+				return
 			}
 			args[2] = target
 			s.meshApply("已向 "+peer.Name+" 共享 "+target, args...)
@@ -171,18 +180,19 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 	}
 	note(c, m.Problem)
 	if m.Address == "" {
-		if s.choosing() {
-			s.groupJoinCard(c)
-		} else {
-			note(c, "请先断开双端网络或卸载开机服务，再加入 Hub 网络。")
+		if !s.choosing() || s.service.Installed {
+			note(c, "请先断开双端网络或卸载开机服务，再手动组网。")
 		}
-		muted(c, "没有 Hub 时，点击「创建本机身份」，与对方互换设备卡后手动组网。")
+		card(c, func() {
+			title(c, "没有 Hub 时使用")
+			muted(c, "点击「创建本机身份」，再与对方互换设备卡。有 Hub 时请在「设备」粘贴邀请码，无需手动组网。")
+		})
 		return
 	}
-	if s.service.Installed {
+	if s.service.Installed && !s.service.Mesh {
 		note(c, "双端开机服务已安装。请先在设置中卸载服务，再启动多设备网络。")
 	} else if s.state.Phase != "idle" && s.state.Phase != "" {
-		note(c, "请先在「概览」断开双端网络，再启动多设备网络。")
+		note(c, "请先在「设备」断开双端网络，再启动多设备网络。")
 	}
 	if m.Running && !m.VirtualReady {
 		note(c, "虚拟网卡未就绪，暂时不能通过虚拟 IP 互访。请确认以管理员身份运行，再停止并重新启动网络。")
@@ -190,6 +200,7 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 	if m.Managed {
 		s.groupLocal(c, m)
 	}
+	s.sharedAll(c, m)
 	t := c.Theme()
 	panel(c).Children(func() {
 		if len(m.Peers) == 0 {
@@ -197,7 +208,11 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 				tile(c, iconMesh, 48, t.Accent)
 				if m.Managed {
 					title(c, "等待其他设备加入")
-					muted(c, "管理员可创建邀请，其他设备在「概览」粘贴邀请码即可加入。")
+					if m.Admin {
+						muted(c, "点击「添加设备」，在另一台设备粘贴邀请码即可加入。")
+					} else {
+						muted(c, "在管理员设备上点击「添加设备」，即可邀请更多设备。")
+					}
 					return
 				}
 				title(c, "还没有添加设备")
@@ -212,6 +227,12 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 		}
 	})
 	if m.Managed {
+		if m.Admin && s.fleet != nil && len(s.fleet.Invitations) > 0 {
+			card(c, func() {
+				title(c, "未使用的邀请")
+				s.invitations(c, s.fleet, true)
+			})
+		}
 		return
 	}
 	if s.page != "mesh" {
@@ -273,12 +294,16 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 			status = "在线，经中继"
 		}
 	}
+	member := s.member(p)
 	ui.Column(c.Key(key)).FillWidth().Padding(15, 18).Gap(8).Children(func() {
 		row(c, func() {
 			tile(c, iconPC, 40, color)
 			beside(c, func() {
 				row(c, func() {
 					ui.Text(c, p.Name).FontSize(15).FontWeight(650).SingleLine().MinWidth(0).Shrink(1).Tooltip(p.Name)
+					if member != nil && member.Admin {
+						tag(c, "管理员", true)
+					}
 					badge(c, status, p.Online)
 				})
 				s.address(c, key+"-ip", p.Address)
@@ -294,6 +319,20 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 					s.reveal(p.Name+" 的公钥指纹", "请与对方的本机公钥指纹核对，两者应完全一致。", p.Fingerprint)
 				}
 				if s.state.Mesh.Managed {
+					if member == nil {
+						return
+					}
+					if member.Admin {
+						if menu.Item("取消管理员").Chosen() {
+							s.changeRole(*member, true)
+						}
+					} else if s.fleet.Promotion && menu.Item("设为管理员").Chosen() {
+						s.changeRole(*member, true)
+					}
+					menu.Separator()
+					if menu.Item("移除设备").Danger().Chosen() {
+						s.removeMember(*member, true)
+					}
 					return
 				}
 				menu.Separator()
@@ -302,6 +341,9 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 				}
 			})
 		})
+		if !p.Online && member != nil {
+			ui.Row(c).Margin(0, 0, 0, peerIndent).Children(func() { muted(c, "最后在线 "+lastSeen(s.fleet, *member)) })
+		}
 		if p.Online {
 			latency := "延迟待测"
 			if p.LatencyMS > 0 {
@@ -367,6 +409,9 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 			})
 		}
 		for _, prefix := range p.Shared {
+			if slices.Contains(s.state.Mesh.SharedAll, prefix) {
+				continue // listed once for all devices
+			}
 			cidr := prefix.String()
 			subnet(key+"-unshare-"+cidr, "共享", prefix, "我共享给对方", true, true, func() {
 				s.confirmMesh("撤销共享", p.Name+"（"+p.Address+"）将无法再通过本机访问 "+cidr+"。", true, s.grantArgs(p, "unshare", cidr)...)

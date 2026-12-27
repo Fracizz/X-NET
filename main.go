@@ -31,8 +31,10 @@ const usage = "X-Net " + appVersion + `  |  Windows / Linux x64 • 多设备组
   x-net mesh join -                       从标准输入读取组网邀请码或管理码，自动加入
   x-net mesh invite [分钟 [次数]]          默认 5 分钟 1 次，加入后长期有效
   x-net mesh invitations | revoke ID      查看有效邀请或撤销
-  x-net mesh manage status|rotate-admin|rotate-revoke|remove-公钥|demote-公钥
+  x-net mesh manage status|rotate-admin|rotate-revoke|promote-公钥|demote-公钥|remove-公钥
   x-net mesh rename NAME | leave | forget  重命名、退出或仅在本地忘记 Hub 网络
+  x-net mesh hub HOST:PORT                Hub 更换地址后使用，仅接受原 Hub
+  x-net mesh share|unshare all CIDR       向全部设备共享网段，包括以后加入的
   x-net mesh init NAME 10.89.0.N [PORT]   创建独立设备身份
   x-net mesh card|status|up|down          设备卡、状态、启动或停止网络
   x-net mesh add - | remove IP            从标准输入导入设备卡或按虚拟 IP 移除
@@ -158,7 +160,7 @@ func start(args []string) error {
 		}
 		args[2] = strings.TrimSpace(scanner.Text())
 	}
-	out, err := control.Call(dir, args)
+	out, err := localCall(dir, args)
 	if err != nil {
 		return err
 	}

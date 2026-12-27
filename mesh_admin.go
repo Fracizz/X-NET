@@ -60,7 +60,7 @@ func (m *meshManager) adminCommand(args []string) (any, error) {
 		action = "revoke-" + args[1]
 	case "manage":
 		if len(args) != 2 {
-			return nil, errors.New("用法：mesh manage status|rotate-admin|rotate-revoke|remove-公钥|demote-公钥")
+			return nil, errors.New("用法：mesh manage status|rotate-admin|rotate-revoke|promote-公钥|demote-公钥|remove-公钥")
 		}
 		action = args[1]
 	}

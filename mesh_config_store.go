@@ -60,7 +60,7 @@ func loadMesh(dir string) (MeshConfig, error) {
 	if err != nil || len(b) > meshSizeLimit {
 		return empty, errors.New("读取设备配置失败")
 	}
-	raw, err := openMeshData(b)
+	raw, err := openMeshData(dir, b)
 	if err != nil {
 		return empty, errors.New("无法解密设备配置，请确认当前用户")
 	}
@@ -113,7 +113,7 @@ func saveMesh(dir string, old, next MeshConfig) error {
 		return err
 	}
 	defer clear(raw)
-	b, err := protectMeshData(raw)
+	b, err := protectMeshData(dir, raw)
 	if err != nil {
 		return errors.New("加密设备配置失败")
 	}

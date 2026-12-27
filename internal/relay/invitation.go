@@ -73,18 +73,19 @@ func activeInvitations(records []invitationRecord, members []registration, now i
 	})
 }
 
-func consumeInvitation(records []invitationRecord, secret string) bool {
+// consumeInvitation takes one use and returns the ID of the matching invitation.
+func consumeInvitation(records []invitationRecord, secret string) string {
 	if !validSecret(secret) {
-		return false
+		return ""
 	}
 	sum := sha256.Sum256([]byte(secret))
 	for i, v := range records {
 		if hmac.Equal(v.Hash[:], sum[:]) {
 			records[i].Remaining--
-			return true
+			return v.ID
 		}
 	}
-	return false
+	return ""
 }
 
 // Call under h.mu. Never publish a credential or decrement a use until the

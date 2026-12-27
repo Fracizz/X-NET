@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"time"
 
+	"x-net/internal/meshrelay"
 	"x-net/internal/relay"
 	"x-net/internal/wire"
 )
@@ -63,55 +68,208 @@ func groupConfig(c MeshConfig, members []relay.Member) (MeshConfig, bool, error)
 	return next, membershipChanged, validateMesh(next)
 }
 
+// A device keeps the identity it offered until the Hub's answer is known.
+// Retrying after a lost reply then finds the registration already made,
+// instead of consuming another use and leaving an unknown device behind.
+type pendingJoin struct {
+	Device  string
+	Private []byte
+}
+
+func (m *meshManager) pendingFile() string {
+	return filepath.Join(m.groupDir(), "pending"+filepath.Ext(meshFilename))
+}
+
+func (m *meshManager) clearPending() { _ = os.Remove(m.pendingFile()) }
+
+func (m *meshManager) joinIdentity(code, host string, pin []byte) (string, [32]byte, error) {
+	if b, err := os.ReadFile(m.pendingFile()); err == nil && len(b) <= 16384 {
+		raw, err := openMeshData(m.groupDir(), b)
+		var old pendingJoin
+		if err == nil && json.Unmarshal(raw, &old) == nil && len(old.Private) == 32 {
+			if _, oldPin, token, err := meshrelay.DeviceCredentials(old.Device); err == nil && bytes.Equal(oldPin, pin) {
+				device, err := meshrelay.DeviceCode(host, pin, token)
+				return device, [32]byte(old.Private), err
+			}
+		}
+	}
+	device, err := relay.NewDeviceCode(code)
+	if err != nil {
+		return "", [32]byte{}, err
+	}
+	private, _, err := wire.Generate()
+	if err != nil {
+		return "", private, err
+	}
+	raw, err := json.Marshal(pendingJoin{device, private[:]})
+	if err != nil {
+		return "", private, err
+	}
+	defer clear(raw)
+	return device, private, saveProtected(m.pendingFile(), raw, func(b []byte) ([]byte, error) { return protectMeshData(m.groupDir(), b) })
+}
+
+// useHub stores a verified new address of the same Hub, whose certificate
+// fingerprint has not changed.
+func (p *profile) useHub(device string) error {
+	m := &p.mesh
+	next := m.c
+	next.Relays = []string{device}
+	if err := validateMesh(next); err != nil {
+		return err
+	}
+	if err := saveMesh(m.groupDir(), m.c, next); err != nil {
+		return err
+	}
+	m.c = next
+	if m.net == nil {
+		return nil
+	}
+	m.stop()
+	return p.upMesh()
+}
+
+func (p *profile) moveHub(host string) error {
+	m := &p.mesh
+	_, pin, token, err := meshrelay.DeviceCredentials(m.c.Relays[0])
+	if err != nil {
+		return err
+	}
+	device, err := meshrelay.DeviceCode(strings.TrimSpace(host), pin, token)
+	if err != nil {
+		return errors.New("请输入 Hub 的新地址，例如 hub.example.com:16004")
+	}
+	key, err := wire.Public(m.c.Private)
+	if err != nil {
+		return err
+	}
+	// The pinned certificate proves that this is the original Hub.
+	members, err := relay.SyncGroup(context.Background(), device, key, "", "", false)
+	if err != nil {
+		return fmt.Errorf("无法通过新地址连接原 Hub，设置未更改：%w", err)
+	}
+	if err = p.useHub(device); err != nil {
+		return err
+	}
+	return p.installGroup(members)
+}
+
+// rejoin handles a code pasted on a device that already has an identity. It
+// reports true if that identity was removed by the Hub and must be replaced.
+func (p *profile) rejoin(code, host string, pin []byte) (bool, error) {
+	m := &p.mesh
+	if m.revoked {
+		return true, nil
+	}
+	current, currentPin, token, err := meshrelay.DeviceCredentials(m.c.Relays[0])
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(pin, currentPin) {
+		return false, errors.New("本机已加入其他 Hub 网络，请先退出原网络")
+	}
+	key, err := wire.Public(m.c.Private)
+	if err != nil {
+		return false, err
+	}
+	device, moved := m.c.Relays[0], host != current
+	if moved {
+		if device, err = meshrelay.DeviceCode(host, pin, token); err != nil {
+			return false, err
+		}
+	}
+	sync := func(credential string) ([]relay.Member, error) {
+		return relay.SyncGroup(context.Background(), device, key, "", credential, false)
+	}
+	// Never spend an invitation while this device is still a member.
+	admin := relay.IsAdminCode(code)
+	var members []relay.Member
+	if admin {
+		members, err = sync(code)
+	}
+	if !admin || errors.Is(err, relay.ErrJoinDenied) {
+		denied := err
+		if members, err = sync(""); err == nil && admin {
+			err = denied
+		}
+	}
+	if errors.Is(err, relay.ErrDeviceRemoved) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if moved {
+		if err = p.useHub(device); err != nil {
+			return false, err
+		}
+	}
+	if err = p.installGroup(members); err != nil || admin || moved {
+		return false, err
+	}
+	return false, errors.New("本机已在此网络中，无需重复加入。邀请码未使用，可留给其他设备")
+}
+
+func (p *profile) joinGroup(code string) error {
+	m := &p.mesh
+	host, pin, err := relay.CodeHost(code)
+	if err != nil {
+		return err
+	}
+	var old MeshConfig
+	if m.managed {
+		if replace, err := p.rejoin(code, host, pin); err != nil || !replace {
+			return err
+		}
+		m.stop()
+		old = m.c
+	} else if m.net != nil || m.c.AutoStart {
+		return errors.New("请先停止当前多设备网络")
+	}
+	if err := p.checkMeshStart(); err != nil {
+		return err
+	}
+	device, private, err := m.joinIdentity(code, host, pin)
+	if err != nil {
+		return err
+	}
+	pub, err := wire.Public(private)
+	if err != nil {
+		return err
+	}
+	members, err := relay.SyncGroup(context.Background(), device, pub, computerName(), code, false)
+	switch {
+	case errors.Is(err, relay.ErrJoinDenied):
+		m.clearPending()
+		return err
+	case errors.Is(err, relay.ErrGroupFull):
+		return err
+	case err != nil:
+		return fmt.Errorf("加入未完成，请用同一份码重试，不会重复占用名额：%w", err)
+	}
+	c := MeshConfig{Private: private, Listen: ":16007", Relays: []string{device}, AutoStart: true}
+	c, _, err = groupConfig(c, members)
+	if err == nil {
+		err = saveMesh(m.groupDir(), old, c)
+	}
+	if err != nil {
+		if _, e := relay.SyncGroup(context.Background(), device, pub, "", "", true); e == nil {
+			m.clearPending()
+		}
+		return err
+	}
+	m.clearPending()
+	m.c, m.managed, m.revoked, m.problem = c, true, false, ""
+	return p.upMesh()
+}
+
 func (p *profile) groupCommand(args []string) error {
 	m := &p.mesh
 	if args[0] == "join" {
 		if len(args) != 2 {
 			return errors.New("请通过标准输入提供组网邀请码或 Hub 管理码")
 		}
-		if m.managed {
-			if !relay.IsAdminCode(args[1]) {
-				return errors.New("已保存 Hub 网络，请直接启动或先退出原网络")
-			}
-			key, err := wire.Public(m.c.Private)
-			if err != nil {
-				return err
-			}
-			members, err := relay.SyncGroup(context.Background(), m.c.Relays[0], key, "", args[1], false)
-			if err != nil {
-				return err
-			}
-			return p.installGroup(members)
-		}
-		if m.net != nil || m.c.AutoStart {
-			return errors.New("请先停止当前多设备网络")
-		}
-		if err := p.checkMeshStart(); err != nil {
-			return err
-		}
-		device, err := relay.NewDeviceCode(args[1])
-		if err != nil {
-			return err
-		}
-		priv, pub, err := wire.Generate()
-		if err != nil {
-			return err
-		}
-		c := MeshConfig{Private: priv, Listen: ":16007", Relays: []string{device}, AutoStart: true}
-		members, err := relay.SyncGroup(context.Background(), device, pub, computerName(), args[1], false)
-		if err != nil {
-			return err
-		}
-		c, _, err = groupConfig(c, members)
-		if err == nil {
-			err = saveMesh(m.groupDir(), MeshConfig{}, c)
-		}
-		if err != nil {
-			_, _ = relay.SyncGroup(context.Background(), device, pub, "", "", true)
-			return err
-		}
-		m.c, m.managed = c, true
-		return p.upMesh()
+		return p.joinGroup(args[1])
 	}
 	if !m.managed {
 		return errors.New("本机尚未加入 Hub 多设备网络")
@@ -119,6 +277,12 @@ func (p *profile) groupCommand(args []string) error {
 	key, err := wire.Public(m.c.Private)
 	if err != nil {
 		return err
+	}
+	if args[0] == "hub" {
+		if len(args) != 2 {
+			return errors.New("用法：mesh hub HOST:PORT")
+		}
+		return p.moveHub(args[1])
 	}
 	if args[0] == "leave" || args[0] == "forget" {
 		if len(args) != 1 {

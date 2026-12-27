@@ -384,6 +384,39 @@ def run(binary, base, cleanup):
         restored = json.loads(cli("a", "mesh", "join", "-", data=rotated))
         assert restored["Admin"] and restored["Address"] == addresses["a"]
         print("PASS: CLI defaults, batch revocation, promotion, admin restart, revoke all and restore", flush=True)
+
+        def member(node):
+            state = json.loads(cli("a", "mesh", "manage", "status"))
+            row = next(m for m in state["Members"] if m["Address"] == addresses[node])
+            return bytes(row["Key"]).hex()
+
+        # A removed device joins again with a plain invitation and gets
+        # what was shared with everyone, though it has a new identity.
+        cli("a", "mesh", "manage", "promote-" + member("lan"))
+        wait("lan", lambda s: s["Mesh"]["Admin"])
+        cli("a", "mesh", "share", "all", "192.168.23.0/24")
+        removed = member("b")
+        cli("lan", "mesh", "manage", "remove-" + removed)
+        wait("b", lambda s: s["Mesh"]["Revoked"])
+        cli("b", "mesh", "join", "-", data=cli("lan", "mesh", "invite"))
+        view = group_ready("b")
+        addresses["b"] = view["Address"]
+        assert member("b") != removed
+        wait("b", lambda s: any(p["Address"] == addresses["a"] and p["Offered"] == ["192.168.23.0/24"]
+                                for p in s["Mesh"]["Peers"]))
+        cli("a", "mesh", "unshare", "all", "192.168.23.0/24")
+        wait("b", lambda s: all(not p["Offered"] for p in s["Mesh"]["Peers"]))
+        # The same Hub on a new port keeps every identity.
+        stop(hub)
+        addr = HUB + ":16014"
+        args[2] = args[4] = addr
+        hub = service("hub", binary, *args)
+        started(hub, lambda: addr in cmd("hub", "ss", "-H", "-lnt"))
+        for node in devices:
+            cli(node, "mesh", "hub", addr)
+        for node in devices:
+            assert group_ready(node)["Address"] == addresses[node]
+        print("PASS: promotion, removal and direct rejoin, sharing with everyone, Hub address change", flush=True)
         return
 
     codes = [line.split()[1] for line in cli("hub", *args, "-codes").splitlines()]

@@ -32,9 +32,10 @@ func listen(dir string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	// winio also sets FILE_PIPE_REJECT_REMOTE_CLIENTS. Restrict access
-	// to this SID and local administrators and set an explicit owner.
-	sddl := fmt.Sprintf("O:%[1]sD:P(D;;GA;;;NU)(A;;GA;;;%[1]s)(A;;GA;;;BA)", sid.String())
+	// winio sets FILE_PIPE_REJECT_REMOTE_CLIENTS, which keeps other machines
+	// out. Do not also deny NETWORK logons: that is what an SSH session is.
+	// Restrict access to this SID and local administrators and set an owner.
+	sddl := fmt.Sprintf("O:%[1]sD:P(A;;GA;;;%[1]s)(A;;GA;;;BA)", sid.String())
 	return winio.ListenPipe(path, &winio.PipeConfig{SecurityDescriptor: sddl, InputBufferSize: 4096, OutputBufferSize: 4096})
 }
 
@@ -43,6 +44,10 @@ func dial(ctx context.Context, dir string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	return dialOwned(ctx, path, sid)
+}
+
+func dialOwned(ctx context.Context, path string, sid *windows.SID) (net.Conn, error) {
 	c, err := winio.DialPipeContext(ctx, path)
 	if err != nil {
 		return nil, err

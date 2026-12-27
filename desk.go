@@ -37,6 +37,7 @@ type State struct {
 	RTT                                int64
 	Mappings                           []Mapping
 	Path                               string
+	Version                            string `json:",omitempty"` // set by the boot service
 }
 type runConfig struct {
 	invite           relay.Invite

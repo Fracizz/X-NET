@@ -147,12 +147,12 @@ func loadIdentity(path string) (identity, error) {
 	if err != nil {
 		return id, err
 	}
-	bad := errors.New("中继身份文件无效或证书已过期，请检查身份文件")
+	bad := errors.New("中继身份文件无效，请检查身份文件")
 	if len(b) > 16384 || json.Unmarshal(b, &id) != nil || len(id.Seed) != ed25519.SeedSize || len(id.Secret) != 32 {
 		return identity{}, bad
 	}
 	cert, err := x509.ParseCertificate(id.Cert)
-	if err != nil || time.Now().Before(cert.NotBefore) || time.Now().After(cert.NotAfter) {
+	if err != nil {
 		return identity{}, bad
 	}
 	pub, ok := cert.PublicKey.(ed25519.PublicKey)
@@ -176,13 +176,14 @@ func (c credential) clientTLS() *tls.Config {
 		// credential is sent only after this callback has accepted the peer.
 		InsecureSkipVerify: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			bad := errors.New("中继证书指纹、有效期或协议不匹配")
+			bad := errors.New("中继证书指纹或协议不匹配")
 			if cs.NegotiatedProtocol != protocol || len(cs.PeerCertificates) != 1 {
 				return bad
 			}
 			leaf := cs.PeerCertificates[0]
 			fp := sha256.Sum256(leaf.Raw)
-			if !bytes.Equal(fp[:], c.Pin) || time.Now().Before(leaf.NotBefore) || time.Now().After(leaf.NotAfter) {
+			// The exact fingerprint is the identity. Its dates add nothing.
+			if !bytes.Equal(fp[:], c.Pin) {
 				return bad
 			}
 			return nil

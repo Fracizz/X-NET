@@ -87,7 +87,7 @@ func TestNativeAbout(t *testing.T) {
 }
 
 func TestNativePreferenceGuards(t *testing.T) {
-	s := &desktopUI{page: "settings", compact: true, service: ServiceStatus{State: "未安装"}}
+	s := &desktopUI{page: "settings", compact: true, service: ServiceStatus{State: "未安装"}, state: State{Phase: "waiting"}}
 	tt := manageTester(s)
 	check := func(label string, role ui.Role, disabled bool) {
 		t.Helper()
@@ -148,7 +148,7 @@ func TestNativeRememberedHub(t *testing.T) {
 	}
 	idle := State{Phase: "idle"}
 	r := open(idle)
-	r.click("Hub 管理")
+	r.openHub()
 	r.click("输入管理码")
 	nativeShot(t, r.v, "remember-hub")
 	r.v.Type(h.AdminCode())
@@ -192,7 +192,7 @@ func TestNativeRememberedHub(t *testing.T) {
 	if r.s.page != "overview" || !r.v.HasText(st.Mesh.Address) || r.v.HasText("粘贴并加入") {
 		t.Fatal("network must take priority over saved login")
 	}
-	r.click("Hub 管理")
+	r.openHub()
 	r.waitHub()
 	if r.v.HasText("本机加入网络") {
 		t.Fatal("offered to rejoin")
@@ -202,8 +202,8 @@ func TestNativeRememberedHub(t *testing.T) {
 	if r.s.hubSaved || r.s.hub != nil || !r.s.state.Mesh.Managed {
 		t.Fatal("logout changed membership or retained session")
 	}
-	r.click("概览")
-	r.click("Hub 管理")
+	r.click("设备")
+	r.openHub()
 	if r.s.busy || !r.v.HasText("管理当前网络") {
 		t.Fatal("automatic login after explicit logout")
 	}
@@ -211,7 +211,7 @@ func TestNativeRememberedHub(t *testing.T) {
 	if r.s.page != "overview" || r.s.hubSaved {
 		t.Fatal("restored after logout")
 	}
-	r.click("Hub 管理")
+	r.openHub()
 	r.click("输入管理码")
 	r.click("仅本次")
 	r.click("Hub 管理码")
@@ -222,7 +222,11 @@ func TestNativeRememberedHub(t *testing.T) {
 		t.Fatal("temporary session persisted")
 	}
 	r = open(st)
-	r.click("Hub 管理")
+	r.sent("device status") // roles for the device page
+	if r.s.fleet == nil {
+		t.Fatal("device page does not know the roles")
+	}
+	r.openHub()
 	r.sent("device status")
 	if !r.s.deviceHub {
 		t.Fatal("saved admin membership not used")

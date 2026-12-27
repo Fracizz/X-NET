@@ -15,6 +15,6 @@ func meshPrivate(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && stat.Uid == uint32(os.Geteuid()) && info.Mode().Perm()&0077 == 0
 }
-func meshLock(f *os.File) error                  { return unix.Flock(int(f.Fd()), unix.LOCK_EX) }
-func protectMeshData(raw []byte) ([]byte, error) { return raw, nil }
-func openMeshData(raw []byte) ([]byte, error)    { return raw, nil }
+func meshLock(f *os.File) error                            { return unix.Flock(int(f.Fd()), unix.LOCK_EX) }
+func protectMeshData(_ string, raw []byte) ([]byte, error) { return raw, nil }
+func openMeshData(_ string, raw []byte) ([]byte, error)    { return raw, nil }

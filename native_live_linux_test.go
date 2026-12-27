@@ -144,20 +144,20 @@ func TestLiveNative(t *testing.T) {
 			t.Fatal("grant still present")
 		}
 	case "device-invite":
-		click("邀请设备")
-		click("生成邀请码")
-		if s.modal == nil || !strings.HasPrefix(s.modal.secret, relay.GroupPrefix) || s.hub == nil || len(s.hub.Invitations) != 1 || s.hub.Invite != "" {
+		click("添加设备")
+		if s.modal == nil || !strings.HasPrefix(s.modal.secret, relay.GroupPrefix) || s.fleet == nil || len(s.fleet.Invitations) != 1 || s.fleet.Invite != "" {
 			t.Fatal("device invitation missing")
 		}
-		click("复制")
+		v.Frame()
 		if !strings.HasPrefix(v.Clipboard(), relay.GroupPrefix) {
 			t.Fatal("clipboard missing invite")
 		}
-		click("Hub 管理")
+		click("关闭")
+		v.Scroll(600, 350, 0, 2000)
 		nativeShot(t, v, "live-invitations")
 		click("撤销")
 		click("撤销邀请")
-		if len(s.hub.Invitations) != 0 {
+		if len(s.fleet.Invitations) != 0 {
 			t.Fatal("live revocation failed")
 		}
 	case "group":
@@ -180,7 +180,10 @@ func TestLiveNative(t *testing.T) {
 		}
 		nativeShot(t, v, "live-group")
 	case "mesh":
-		click("多设备组网")
+		click("设置")
+		click("高级选项")
+		v.Scroll(600, 350, 0, 1000)
+		click("打开手动组网")
 		if !v.HasText("2 台在线，共 2 台") {
 			t.Fatal("missing live peers")
 		}
@@ -209,7 +212,10 @@ func TestLiveNative(t *testing.T) {
 		if !v.HasText("office") {
 			t.Fatal("missing paired peer")
 		}
-		click("Hub 管理")
+		click("设置")
+		click("高级选项")
+		v.Scroll(600, 350, 0, 1000)
+		click("打开 Hub 管理")
 		click("输入管理码")
 		click("仅本次")
 		click("Hub 管理码")

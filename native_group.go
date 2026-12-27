@@ -33,9 +33,8 @@ func (s *desktopUI) groupJoinCard(c *ui.Context) {
 			hero(c, iconHub, c.Theme().Accent)
 			beside(c, func() {
 				ui.Text(c, "加入 Hub 网络").FontSize(18).FontWeight(650)
-				muted(c, "邀请码加入为成员，管理码加入为管理员。")
+				muted(c, "第一台设备粘贴管理码，其他设备粘贴「添加设备」生成的邀请码。")
 			})
-			s.btn(c, "to-hub", "管理 Hub", "link", func() { s.goPage("hub") })
 		})
 		row(c, func() {
 			input := ui.TextInput(c.Key("group-input"), &s.groupInput).Label("组网邀请码或管理码").Placeholder("粘贴邀请码 xni1. 或管理码 xna1.").Password().Grow(1).MinWidth(0).Height(36).Disabled(s.busy)
@@ -63,9 +62,9 @@ func (s *desktopUI) groupJoinCard(c *ui.Context) {
 
 func (s *desktopUI) groupActions(c *ui.Context, m *MeshView) {
 	if m.Admin {
-		s.btn(c, "device-invite", "邀请设备", "primary", func() { s.inviteDevice(true, "") })
+		s.btn(c, "device-invite", "添加设备", "primary", func() { s.runHub(quickInvite, "", true) })
 	}
-	if !m.Running {
+	if !m.Running && !m.Revoked {
 		s.btn(c, "group-start", "启动网络", "primary", func() { s.meshApply("已启动 Hub 网络", "up") })
 	}
 	s.more(c, "group-more", "更多网络操作", func(menu *ui.Menu) {
@@ -75,15 +74,24 @@ func (s *desktopUI) groupActions(c *ui.Context, m *MeshView) {
 		if menu.Item("查看本机指纹").Chosen() {
 			s.reveal("本机公钥指纹", m.Name+" · "+m.Address, m.Fingerprint)
 		}
+		if len(m.Relays) > 0 && menu.Item("更改 Hub 地址").Chosen() {
+			s.ask("更改 Hub 地址", "Hub 换了 IP、域名或端口时使用。只接受证书指纹相同的原 Hub，本机身份和授权保持不变。每台设备都需更改一次。", "验证并保存", false, []inputField{{Label: "Hub 新地址", Value: m.Relays[0].Host, Placeholder: "hub.example.com:16004"}}, func(v []string) {
+				s.meshApply("已更改 Hub 地址", "hub", v[0])
+			})
+		}
 		if m.Running && menu.Item("停止网络").Chosen() {
-			s.ask("停止 Hub 网络？", "保留本机身份和授权，取消随客户端启动。", "停止网络", true, nil, func([]string) { s.meshApply("已停止 Hub 网络", "down") })
+			s.ask("停止 Hub 网络？", "保留本机身份和授权，取消自动启动。", "停止网络", true, nil, func([]string) { s.meshApply("已停止 Hub 网络", "down") })
 		}
 		menu.Separator()
 		if menu.Item("仅在本地忘记网络").Danger().Chosen() {
 			s.ask("仅在本地忘记网络？", "删除本机身份和授权，不通知 Hub。原设备仍占用名额，请让管理员移除。Hub 可访问时建议使用「退出网络」。", "忘记网络", true, nil, func([]string) { s.meshApply("已在本地忘记网络", "forget") })
 		}
 		if menu.Item("退出网络").Danger().Chosen() {
-			s.ask("退出 Hub 网络？", "将注销本机、释放虚拟 IP 并删除本机在此网络的授权。再次加入需要新邀请或管理码。", "退出网络", true, nil, func([]string) { s.meshApply("已退出 Hub 网络", "leave") })
+			text := "将注销本机、释放虚拟 IP 并删除本机在此网络的授权。再次加入需要新邀请或管理码。"
+			if s.onlyAdmin(m) {
+				text = "本机是唯一的管理员，退出后其他设备仍可互访，但不能再添加或移除设备。建议先把另一台设为管理员。\n" + text
+			}
+			s.ask("退出 Hub 网络？", text, "退出网络", true, nil, func([]string) { s.meshApply("已退出 Hub 网络", "leave") })
 		}
 	})
 }
@@ -122,6 +130,10 @@ func (s *desktopUI) groupLocal(c *ui.Context, m *MeshView) {
 				badge(c, status, m.Relays[0].Online)
 				ui.Text(c, m.Relays[0].Host).TextColor(c.Theme().TextMuted).FontSize(13).SingleLine().Grow(1).MinWidth(0).Tooltip(m.Relays[0].Host)
 			}
+			if s.service.Mesh {
+				muted(c, "由开机服务连接")
+				return
+			}
 			s.toggle(c, "mesh-auto", "随客户端启动", m.AutoStart, !m.Running, func(on bool) {
 				if on {
 					s.meshApply("已启用随客户端启动", "autostart", "on")
@@ -131,4 +143,50 @@ func (s *desktopUI) groupLocal(c *ui.Context, m *MeshView) {
 			})
 		})
 	})
+}
+
+// sharedAll lists what every device may use, once instead of on each row.
+func (s *desktopUI) sharedAll(c *ui.Context, m *MeshView) {
+	if len(m.SharedAll) == 0 {
+		return
+	}
+	card(c, func() {
+		title(c, "共享给全部设备")
+		muted(c, "以后加入的设备也能访问这些网段。")
+		for _, prefix := range m.SharedAll {
+			cidr := prefix.String()
+			ui.Row(c.Key("share-all-" + cidr)).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, cidr).FontWeight(550).Grow(1)
+				s.grant(c, "share-all-grant-"+cidr, "共享 "+cidr, true, false, func() {
+					s.confirmMesh("撤销共享", "全部设备将无法再通过本机访问 "+cidr+"。", true, "unshare", "all", cidr)
+				})
+			})
+		}
+	})
+}
+
+// member finds the Hub's record of a peer by its key, never by its name.
+func (s *desktopUI) member(p MeshPeerView) *relay.Member {
+	if s.fleet == nil {
+		return nil
+	}
+	for i, v := range s.fleet.Members {
+		if meshFingerprint(v.Key) == p.Fingerprint {
+			return &s.fleet.Members[i]
+		}
+	}
+	return nil
+}
+
+func (s *desktopUI) onlyAdmin(m *MeshView) bool {
+	if !m.Admin || s.fleet == nil || len(s.fleet.Members) < 2 {
+		return false
+	}
+	admins := 0
+	for _, v := range s.fleet.Members {
+		if v.Admin {
+			admins++
+		}
+	}
+	return admins == 1
 }
