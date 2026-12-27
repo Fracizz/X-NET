@@ -11,7 +11,6 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
-	"golang.org/x/sys/windows"
 
 	"x-net/internal/agent"
 )
@@ -88,7 +87,6 @@ func primaryDesktop() bool {
 }
 
 func desktop(p *profile) error {
-	windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole").Call()
 	panel := &Panel{d: p.d, profile: p}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

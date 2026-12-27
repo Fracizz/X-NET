@@ -2,6 +2,8 @@
 
 ## 把自己的设备连成一个网络
 
+Windows 桌面请打开 `x-net.exe`，以管理员身份启动时也不会创建控制台窗口。它仍支持原有命令和管道。部分终端会在图形程序结束前返回提示符，需要交互输入、前台运行或读取退出码时，请使用构建包中的 `x-net-cli.exe`，例如 `.\x-net-cli.exe status`。两个程序都可以独立使用。
+
 1. **第一台设备**：在服务器私有终端用 Hub 原来的 `-host` 和 `-data` 参数追加 `-admin-code`，读取 `xna1.` 管理码。Windows 以管理员身份启动 X-Net，在「设备」粘贴管理码，加入并成为管理员。之后管理码只用于恢复，请妥善保管，无需再复制到其他设备。
 2. **添加设备**：在管理员设备点「添加设备」，`xni1.` 邀请码会自动复制。在新设备打开 X-Net，点「粘贴并加入」。**默认 5 分钟内可使用一次，设备加入后长期有效**，直到退出或被移除。窗口会显示是哪台设备用了邀请码，不认识的可以立即移除。
 3. **多台管理设备**：在设备的「⋯」菜单中选「设为管理员」，不需要管理码。管理员可以添加、移除设备，普通成员不能。
@@ -164,6 +166,7 @@ go test -race ./...
 go vet ./...
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
 ./build.sh
+python3 tests/windows_startup.py ./dist
 python3 tests/smoke.py ./dist/x-net
 python3 tests/netns.py ./dist/x-net
 go test -c -o /tmp/xnet-ui.test .

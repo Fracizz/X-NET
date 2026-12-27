@@ -5,7 +5,7 @@ description: 管理 X-Net 多设备和双端网络的虚拟 IP 和已授权的�
 
 # X-Net
 
-Windows 可在安装目录中运行 `.\x-net.exe`，Linux 使用 `./x-net`。下文命令假定 x-net 在 PATH 中。
+Windows 桌面使用 `.\x-net.exe`。命令行优先使用 `.\x-net-cli.exe`，终端会等待命令完成并返回退出码。单独下载的 `.\x-net.exe` 仍支持子命令和管道。Linux 使用 `./x-net`。下文命令假定 x-net 在 PATH 中。
 
 先运行 `x-net status` 和 `x-net peers`。Mesh.Running 为 true 时，使用多设备命令。否则先核实用户选择的模式，避免覆盖已有设备身份或中断活动连接。
 

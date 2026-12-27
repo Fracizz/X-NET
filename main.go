@@ -26,6 +26,9 @@ var skill string
 
 const appVersion = "0.7.0-rc.4"
 
+// The Windows console build defaults to help instead of opening the desktop.
+var defaultCommand string
+
 const usage = "X-Net " + appVersion + `  |  Windows / Linux x64 • 多设备组网
   x-net                          Windows 桌面
   x-net mesh join -                       从标准输入读取组网邀请码或管理码，自动加入
@@ -66,6 +69,12 @@ const usage = "X-Net " + appVersion + `  |  Windows / Linux x64 • 多设备组
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 0 && defaultCommand != "" {
+		args = []string{defaultCommand}
+	}
+	if len(args) > 0 {
+		prepareCLI(args)
+	}
 	if len(args) > 0 && args[0] == "ai" {
 		code, err := aiCommand(args[1:])
 		if err != nil {
