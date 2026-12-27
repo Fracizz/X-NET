@@ -89,11 +89,15 @@ func (p *profile) save(s savedProfile) error {
 		return err
 	}
 	defer clear(raw)
-	b, err := p.protect(raw)
+	return saveProtected(p.file, raw, p.protect)
+}
+
+func saveProtected(path string, raw []byte, protect func([]byte) ([]byte, error)) error {
+	b, err := protect(raw)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(p.file)
+	dir := filepath.Dir(path)
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -107,7 +111,7 @@ func (p *profile) save(s savedProfile) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), p.file)
+	return os.Rename(f.Name(), path)
 }
 
 func (p *profile) preferences() Preferences {

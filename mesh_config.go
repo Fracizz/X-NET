@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"x-net/internal/adapter"
 	"x-net/internal/meshrelay"
 	"x-net/internal/wire"
 )
@@ -38,6 +39,7 @@ type MeshPeer struct {
 	Key              [32]byte
 	Endpoints        []string
 	Shared, Accepted []Prefix
+	Dropped          []Prefix `json:",omitempty"`
 }
 
 func meshAddressOK(ip netip.Addr) bool {
@@ -65,7 +67,7 @@ func meshInitialEndpoints(port uint16) []string {
 	var out []string
 	interfaces, _ := net.Interfaces()
 	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || strings.EqualFold(iface.Name, "X-Net") {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || adapter.IsTunnelName(iface.Name) {
 			continue
 		}
 		addrs, _ := iface.Addrs()
@@ -82,7 +84,7 @@ func meshInitialEndpoints(port uint16) []string {
 }
 
 // The device card intentionally has no grants, private key, relay membership,
-// or startup flag. Imported routes must be explicitly approved on this device.
+// or startup flag. Only authenticated live offers can activate routes.
 type meshDeviceCard struct {
 	Name      string
 	Address   netip.Addr
@@ -122,6 +124,51 @@ func parseMeshCard(s string) (MeshPeer, error) {
 	return MeshPeer{Name: card.Name, Address: card.Address, Key: [32]byte(pub), Endpoints: card.Endpoints}, nil
 }
 
+func meshEndpointAddrs(endpoints []string) ([]netip.Addr, error) {
+	var addrs []netip.Addr
+	seen := map[string]bool{}
+	for _, addr := range endpoints {
+		ep, err := meshEndpoint(addr)
+		if err != nil {
+			return nil, err
+		}
+		if seen[addr] {
+			return nil, errors.New("直连地址重复")
+		}
+		seen[addr] = true
+		addrs = append(addrs, ep.Addr())
+	}
+	return addrs, nil
+}
+
+// Saved and automatically selected LAN routes must both avoid the addresses
+// used by this device to reach the network.
+func (c MeshConfig) transportAddrs() ([]netip.Addr, error) {
+	transports, err := meshEndpointAddrs(c.Endpoints)
+	if err != nil {
+		return nil, err
+	}
+	relays := map[string]bool{}
+	for _, code := range c.Relays {
+		host, err := meshrelay.Validate(code)
+		if err != nil {
+			return nil, errors.New("中继码无效")
+		}
+		host = strings.ToLower(host)
+		if relays[host] {
+			return nil, errors.New("中继地址重复")
+		}
+		relays[host] = true
+		if ap, err := netip.ParseAddrPort(host); err == nil {
+			if meshOverlay.Contains(ap.Addr().Unmap()) {
+				return nil, errors.New("中继地址不能位于虚拟网段中")
+			}
+			transports = append(transports, ap.Addr().Unmap())
+		}
+	}
+	return transports, nil
+}
+
 func validateMesh(c MeshConfig) error {
 	if !validName(c.Name) || !meshAddressOK(c.Address) {
 		return errors.New("请使用 1 至 32 字符的设备名和 10.89.0.1 至 10.89.0.254 的虚拟 IP")
@@ -146,44 +193,9 @@ func validateMesh(c MeshConfig) error {
 	ips := map[netip.Addr]bool{c.Address: true}
 	keys := map[[32]byte]bool{local: true}
 	var shared, accepted []Prefix
-	var transports []netip.Addr
-	collect := func(endpoints []string, own bool) error {
-		seen := map[string]bool{}
-		for _, addr := range endpoints {
-			ep, err := meshEndpoint(addr)
-			if err != nil {
-				return err
-			}
-			if seen[addr] {
-				return errors.New("直连地址重复")
-			}
-			seen[addr] = true
-			if own {
-				transports = append(transports, ep.Addr())
-			}
-		}
-		return nil
-	}
-	if err := collect(c.Endpoints, true); err != nil {
+	transports, err := c.transportAddrs()
+	if err != nil {
 		return err
-	}
-	relays := map[string]bool{}
-	for _, code := range c.Relays {
-		host, err := meshrelay.Validate(code)
-		if err != nil {
-			return errors.New("中继码无效")
-		}
-		host = strings.ToLower(host)
-		if relays[host] {
-			return errors.New("中继地址重复")
-		}
-		relays[host] = true
-		if ap, err := netip.ParseAddrPort(host); err == nil {
-			if meshOverlay.Contains(ap.Addr().Unmap()) {
-				return errors.New("中继地址不能位于虚拟网段中")
-			}
-			transports = append(transports, ap.Addr().Unmap())
-		}
 	}
 	for _, p := range c.Peers {
 		if !validName(p.Name) || !meshAddressOK(p.Address) {
@@ -203,7 +215,7 @@ func validateMesh(c MeshConfig) error {
 		if err != nil {
 			return errors.New("无效的 WireGuard 公钥")
 		}
-		if err := collect(p.Endpoints, false); err != nil {
+		if _, err := meshEndpointAddrs(p.Endpoints); err != nil {
 			return err
 		}
 		if err := check(p.Shared, meshOverlay); err != nil {
@@ -211,6 +223,11 @@ func validateMesh(c MeshConfig) error {
 		}
 		if err := check(p.Accepted, meshOverlay); err != nil {
 			return err
+		}
+		for _, r := range p.Dropped {
+			if !valid(r, meshOverlay) || slices.Contains(p.Accepted, r) {
+				return fmt.Errorf("无效的停用网段：%v", r)
+			}
 		}
 		shared = append(shared, p.Shared...)
 		accepted = append(accepted, p.Accepted...)

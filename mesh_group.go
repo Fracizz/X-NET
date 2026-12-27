@@ -48,7 +48,7 @@ func groupConfig(c MeshConfig, members []relay.Member) (MeshConfig, bool, error)
 		}
 		for _, old := range c.Peers {
 			if old.Key == v.Key && old.Address == v.Address {
-				peer.Shared, peer.Accepted = old.Shared, old.Accepted
+				peer.Shared, peer.Accepted, peer.Dropped = old.Shared, old.Accepted, old.Dropped
 				break
 			}
 		}

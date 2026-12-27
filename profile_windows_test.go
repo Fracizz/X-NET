@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"image/png"
+	"os"
 	"testing"
 )
 
@@ -48,5 +49,28 @@ func TestServiceDPAPISeparation(t *testing.T) {
 	}
 	if _, err := protectBlob(user, false, true); err == nil {
 		t.Fatal("desktop profile accepted by service")
+	}
+}
+
+func TestWindowsHubLoginRestart(t *testing.T) {
+	dir := t.TempDir()
+	h := testDesktopHub(t)
+	var m, fresh hubManager
+	m.initStore(dir, protectProfile, unprotectProfile)
+	if _, err := m.login(t.Context(), h.AdminCode(), true); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(m.file)
+	if err != nil || bytes.Contains(data, []byte(h.AdminCode())) {
+		t.Fatal("unprotected credential", err)
+	}
+	if !fresh.initStore(dir, protectProfile, unprotectProfile) {
+		t.Fatal("missing saved credential")
+	}
+	if _, err = fresh.manage(t.Context(), "status"); err != nil {
+		t.Fatal(err)
+	}
+	if err = fresh.logout(); err != nil {
+		t.Fatal(err)
 	}
 }

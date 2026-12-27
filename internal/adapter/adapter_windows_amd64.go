@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -13,34 +12,67 @@ import (
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
-const removalTimeout = 8 * time.Second
-
-func present() (bool, error) {
+func listTunnelInterfaces() (tunnelInterfaces, error) {
+	var found tunnelInterfaces
 	adapters, err := winipcfg.GetAdaptersAddresses(windows.AF_UNSPEC, winipcfg.GAAFlagIncludeAllInterfaces)
 	if err != nil {
-		return false, fmt.Errorf("读取 Windows 网卡列表失败：%w", err)
+		return found, fmt.Errorf("读取 Windows 网卡列表失败：%w", err)
 	}
-	return slices.ContainsFunc(adapters, func(a *winipcfg.IPAdapterAddresses) bool {
-		return strings.EqualFold(a.FriendlyName(), name)
-	}), nil
+	for _, a := range adapters {
+		down := a.OperStatus == winipcfg.IfOperStatusDown ||
+			a.OperStatus == winipcfg.IfOperStatusNotPresent ||
+			a.OperStatus == winipcfg.IfOperStatusLowerLayerDown
+		found.record(a.FriendlyName(), down)
+	}
+	return found, nil
 }
 
-// Windows removes a closed Wintun adapter asynchronously. When reopening
-// the adapter, give the previous one time to disappear
-// before concluding that another X-Net instance owns the name.
-func waitRemoved(timeout time.Duration) error {
-	for deadline := time.Now().Add(timeout); ; time.Sleep(50 * time.Millisecond) {
-		found, err := present()
-		if err != nil || !found {
-			return err
-		}
-		if time.Now().After(deadline) {
-			return errors.New("网卡 X-Net 已存在，请先检查是否另有 X-Net 实例运行")
-		}
+// Use the lifetime of the named object, not thread-affine mutex ownership.
+// The desktop, CLI and service must not race to create different adapters.
+func claimTunnel() (windows.Handle, error) {
+	key, err := windows.UTF16PtrFromString(`Global\X-Net.VirtualAdapter`)
+	if err != nil {
+		return 0, err
 	}
+	h, err := windows.CreateMutex(nil, false, key)
+	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		_ = windows.CloseHandle(h)
+		return 0, errors.New("其他 X-Net 客户端或开机服务正在使用虚拟网卡，请先停止该网络")
+	}
+	if err != nil {
+		return 0, fmt.Errorf("无法独占 X-Net 虚拟网卡：%w", err)
+	}
+	return h, nil
+}
+
+type lockedDevice struct {
+	device
+	lock windows.Handle
+}
+
+func (d lockedDevice) Close() error {
+	return errors.Join(d.device.Close(), windows.CloseHandle(d.lock))
 }
 
 func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return nil, errors.New("请退出并以管理员身份运行 X-Net，再加入网络以创建虚拟网卡")
+	}
+	lock, err := claimTunnel()
+	if err != nil {
+		return nil, err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = windows.CloseHandle(lock)
+		}
+	}()
+	ifname, err := selectTunnelName(listTunnelInterfaces)
+	if err != nil {
+		return nil, err
+	}
+	// Check a fresh table after waiting, including all pre-existing interfaces.
 	readTable := func(exclude winipcfg.LUID) ([]netip.Prefix, error) {
 		table, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
 		if err != nil {
@@ -66,16 +98,10 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 		return nil, err
 	}
 
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		return nil, errors.New("请退出并以管理员身份运行 X-Net，再加入网络以创建虚拟网卡")
-	}
-	if err := waitRemoved(removalTimeout); err != nil {
-		return nil, err
-	}
 	if err := loadWintun(); err != nil {
 		return nil, fmt.Errorf("加载 Wintun 失败：%w", err)
 	}
-	dev, err := tun.CreateTUN(name, mtu)
+	dev, err := tun.CreateTUN(ifname, mtu)
 	if err != nil {
 		return nil, fmt.Errorf("创建 X-Net 虚拟网卡失败：%w", err)
 	}
@@ -93,7 +119,6 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 		}
 	}
 	// Only undo operations that succeeded, including on partial setup.
-	ready := false
 	defer func() {
 		if !ready {
 			release()
@@ -127,7 +152,7 @@ func open(local netip.Addr, routes []netip.Prefix, mesh bool) (*Adapter, error) 
 		added = append(added, r)
 	}
 	ready = true
-	a := &Adapter{dev: dev, local: local, routes: slices.Clone(routes), release: release}
+	a := &Adapter{dev: lockedDevice{dev, lock}, local: local, routes: slices.Clone(routes), release: release}
 	if mesh {
 		a.table = func() ([]netip.Prefix, error) { return readTable(id) }
 		a.change = func(p netip.Prefix, add bool) error {

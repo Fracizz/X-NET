@@ -7,3 +7,7 @@ func (p *Panel) Probe(address, port string, scope ...string) (ProbeResult, error
 	}
 	return result.(ProbeResult), nil
 }
+
+func (p *Panel) CheckPeer(address string, fingerprint ...string) (PeerCheck, error) {
+	return p.profile.checkPeer(append([]string{address}, fingerprint...))
+}

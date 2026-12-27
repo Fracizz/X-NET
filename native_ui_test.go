@@ -99,6 +99,7 @@ type recordingBackend struct {
 	desktopBackend
 	state State
 	calls chan string
+	check PeerCheck
 }
 
 func (b *recordingBackend) Status() State                         { return b.state }
@@ -107,6 +108,10 @@ func (b *recordingBackend) ServiceStatus() (ServiceStatus, error) { return Servi
 func (b *recordingBackend) Apply(args []string) error {
 	b.calls <- strings.Join(args, " ")
 	return nil
+}
+func (b *recordingBackend) CheckPeer(address string, fingerprint ...string) (PeerCheck, error) {
+	b.calls <- strings.Join(append([]string{"check", address}, fingerprint...), " ")
+	return b.check, nil
 }
 func (b *recordingBackend) Mesh(args []string) (MeshView, error) {
 	b.calls <- "mesh " + strings.Join(args, " ")
@@ -195,8 +200,12 @@ func TestNativeDualGrants(t *testing.T) {
 	r.idle()
 	r.click("确认共享")
 	r.sent("share 192.168.56.0/24")
+	r.b.check = PeerCheck{TunnelMS: 12, PingOK: true}
 	r.click("测试连接")
-	r.sent("ping 10.88.0.2")
+	r.sent("check 10.88.0.2")
+	if !strings.Contains(r.s.notice, "隧道正常（12 ms），系统 Ping 正常") || r.s.failed {
+		t.Fatal(r.s.notice)
+	}
 	r.click("复制 10.88.0.2")
 	if r.v.Clipboard() != "10.88.0.2" {
 		t.Fatal(r.v.Clipboard())
@@ -239,7 +248,7 @@ func meshFixture() State {
 	office, nas := netip.MustParsePrefix("192.168.252.0/24"), netip.MustParsePrefix("192.168.23.42/32")
 	return State{Phase: "idle", Name: "家里电脑", Mesh: &MeshView{Running: true, VirtualReady: true, Name: "家里电脑", Address: "10.89.0.1", Listen: ":16007", Fingerprint: "839375b79b93e4cd3b714ad6",
 		Peers: []MeshPeerView{
-			{Name: "公司电脑", Address: "10.89.0.2", Path: "direct", Online: true, Offered: []Prefix{office}, Fingerprint: "26ff80b9e9bc51f26a66e912"},
+			{Name: "公司电脑", Address: "10.89.0.2", Path: "direct", Online: true, Offered: []Prefix{office}, Accepted: []Prefix{office}, Active: []Prefix{office}, Fingerprint: "26ff80b9e9bc51f26a66e912"},
 			{Name: strings.Repeat("长名称设备", 6), Address: "10.89.0.3", Path: "relay", Online: true, Shared: []Prefix{nas}, Fingerprint: "36ff80b9e9bc51f26a66e912"},
 			{Name: "出差笔记本", Address: "10.89.0.4", Fingerprint: "46ff80b9e9bc51f26a66e912"},
 		}}}
@@ -279,9 +288,17 @@ func TestNativeMeshActions(t *testing.T) {
 	r.idle()
 	r.click("移除设备")
 	r.sent("mesh remove 10.89.0.2")
+	if !r.switchOn("接入 192.168.252.0/24") || !r.v.HasText("对方共享，已接入") {
+		t.Fatal(r.v.Texts())
+	}
 	r.click("接入 192.168.252.0/24")
 	r.idle()
-	r.click("接入")
+	r.click("取消接入")
+	r.sent("mesh drop 10.89.0.2 192.168.252.0/24")
+	peer := &r.s.state.Mesh.Peers[0]
+	peer.Accepted, peer.Active = nil, nil
+	r.v.Frame()
+	r.click("接入 192.168.252.0/24")
 	r.sent("mesh accept 10.89.0.2 192.168.252.0/24")
 	r.click("共享 192.168.23.42/32")
 	r.idle()

@@ -20,6 +20,10 @@ XNET_TEST_TUN=1 unshare -n go test -race -count=1 -v ./internal/adapter
 
 以管理员身份运行。关闭时清理所添加的临时路由、地址及虚拟网卡，保留驱动和组件缓存。
 
+Windows 异步移除网卡。启动时优先使用 `X-Net`，若一秒后同名网卡仍在且已断开，依次选择空闲的 `X-Net 2`、`X-Net 3` 或 `X-Net 4`。不会接管、删除或重命名已有网卡。已有客户端或服务持有网卡锁时拒绝重复启动。网卡仍在线或状态不明时最多等待八秒，路由冲突检查始终覆盖所有已有接口。
+
+在没有上述网卡且未运行 X-Net 的 Windows x64 测试机上，用管理员 PowerShell 设置 `$env:XNET_TEST_WINTUN = "1"`，执行 `go test -count=1 -v -run 'TestWintun(Disconnected|Replace)$' ./internal/adapter`，验证断开网卡占名、重复启动、快速重建和退出清理。
+
 程序在首次接入时将内嵌的官方 DLL 和许可证写入 `%ProgramFiles%\X-Net-Wintun-0.14.1-x64`，之后校验文件与内嵌版本逐字节一致。卸载时退出 X-Net 后可删除这个目录。Wintun 驱动可能被其他程序共用。
 
 - [Wintun 官方下载页面](https://www.wintun.net/) 和 [0.14.1 压缩包](https://www.wintun.net/builds/wintun-0.14.1.zip)

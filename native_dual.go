@@ -263,7 +263,7 @@ func (s *desktopUI) dualConnection(c *ui.Context) {
 			})
 			if ready {
 				s.btn(c, "test-peer", "测试连接", "", func() {
-					s.apply(st.PeerAddress+" 可以连通", "ping", st.PeerAddress)
+					s.testConnection(st.PeerAddress)
 				})
 			}
 			if st.Phase == "denied" {

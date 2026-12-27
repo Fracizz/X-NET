@@ -71,11 +71,22 @@ func (d *Desk) ping(target string) (EchoResult, error) {
 	return systemPeerPing(ip)
 }
 func systemPeerPing(ip string) (EchoResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ok, err := runSystemPing(context.Background(), ip)
+	if err != nil {
+		return EchoResult{}, err
+	}
+	if !ok {
+		return EchoResult{}, fmt.Errorf("%s 未收到 ICMP 回应，请核对对端系统的 Ping 策略与连接状态", ip)
+	}
+	return EchoResult{ip, true}, nil
+}
+
+func runSystemPing(parent context.Context, ip string) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	cmd, err := pingCommand(ctx, ip)
 	if err != nil {
-		return EchoResult{}, err
+		return false, err
 	}
 	out, err := cmd.Output()
 	// Windows ping can return success for an ICMP unreachable error.
@@ -83,11 +94,11 @@ func systemPeerPing(ip string) (EchoResult, error) {
 		var start *exec.Error
 		var path *os.PathError
 		if errors.As(err, &start) || errors.As(err, &path) {
-			return EchoResult{}, fmt.Errorf("无法启动系统 ping：%w", err)
+			return false, fmt.Errorf("无法启动系统 ping：%w", err)
 		}
-		return EchoResult{}, fmt.Errorf("%s 未收到 ICMP 回应，请核对对端系统的 Ping 策略与连接状态", ip)
+		return false, nil
 	}
-	return EchoResult{ip, true}, nil
+	return true, nil
 }
 
 func aiCommand(args []string) (int, error) {

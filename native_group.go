@@ -57,7 +57,7 @@ func (s *desktopUI) groupJoinCard(c *ui.Context) {
 			ui.Text(c, computerName()).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
 			muted(c, "加入后可重命名")
 		})
-		muted(c, "仅加入可信网络。成员可访问本机虚拟 IP 上开放的服务，局域网共享需单独授权。")
+		muted(c, "仅加入可信网络。成员可访问本机虚拟 IP 上开放的服务，对方共享给你的网段会自动接入。")
 	})
 }
 

@@ -224,7 +224,7 @@ def run(binary, base, cleanup):
         def native(mode, data="", node="b"):
             subprocess.run([*nodes[node], os.environ["XNET_TEST_PIPE"], "-test.run=^TestLiveNative$"],
                            env={**env(node), "XNET_NATIVE_SHOTS": os.getenv("XNET_SCREENSHOTS", ""),
-                                "XNET_NATIVE_MODE": mode}, input=data, text=True, check=True, timeout=30)
+                                "XNET_NATIVE_MODE": mode, "XNET_PAIR_FILE": str(base / "ai-code")}, input=data, text=True, check=True, timeout=30)
         devices = ("a", "b", "lan")
         clients, addresses = {}, {}
         for node in devices:
@@ -256,7 +256,32 @@ def run(binary, base, cleanup):
             for other in devices:
                 if other != node:
                     cli(node, "ping", addresses[other])
+                    result = json.loads(cli(node, "check", addresses[other]))
+                    assert result["TunnelMS"] > 0 and result["PingOK"], result
         print("PASS: administrator and two single-use invitations, three clients, six live paths", flush=True)
+        if os.getenv("XNET_TEST_PIPE"):
+            try:
+                native("ai-issue")
+                code = (base / "ai-code").read_text()
+                (base / "ai-code").unlink()
+                cli("b", "ai", "stop")
+                native("ai-start")
+                native("ai-connect", code, node="a")
+                (peer,) = json.loads(cli("a", "ai", "--json", "peer", "list"))
+                assert peer["addr"] == addresses["b"] + ":47821"
+                assert cmd("b", "hostname") in cli("a", "ai", "exec", peer["name"], "hostname")
+                native("ai-revoke")
+                for attempt in range(30):
+                    check = subprocess.run([*nodes["a"], binary, "ai", "info", peer["name"]],
+                                           env=env("a"), capture_output=True, timeout=10)
+                    if check.returncode == 101:
+                        break
+                    time.sleep(.2)
+                else:
+                    raise AssertionError("expected token rejection after revocation")
+                print("PASS: native AI pairing, execution and revocation over mesh", flush=True)
+            finally:
+                subprocess.run([*nodes["b"], binary, "ai", "stop"], env=env("b"), capture_output=True, timeout=10)
         def office(state):
             return next((p for p in state["Mesh"]["Peers"] or [] if p["Address"] == addresses["b"]), {})
 
@@ -271,7 +296,6 @@ def run(binary, base, cleanup):
         interfaces = [index(node) for node in ("a", "b")]
         cli("b", "mesh", "share", addresses["a"], PREFIX)
         wait_office(lambda p: PREFIX in (p.get("Offered") or []))
-        cli("a", "mesh", "accept", addresses["b"], PREFIX)
         wait_office(lambda p: p.get("Active") == [PREFIX] and p.get("LatencyMS", 0) > 0)
         for node, path in (("a", "tunnel"), ("b", "local")):
             result = json.loads(cli(node, "probe", LAN, str(PORT)))
@@ -283,13 +307,13 @@ def run(binary, base, cleanup):
         conflict = "192.168.23.0/24"
         cli("b", "mesh", "share", addresses["a"], conflict)
         wait_office(lambda p: conflict in (p.get("Offered") or []))
-        cli("a", "mesh", "accept", addresses["b"], conflict)
         wait_office(lambda p: "冲突" in p.get("RouteProblems", {}).get(conflict, ""))
         cmd("a", "ip", "addr", "del", "192.168.23.1/24", "dev", "a-hub")
         wait_office(lambda p: conflict in (p.get("Active") or []))
         cli("b", "mesh", "unshare", addresses["a"], conflict)
-        wait_office(lambda p: p.get("RouteProblems", {}).get(conflict) == "对方未共享")
-        cli("a", "mesh", "drop", addresses["b"], conflict)
+        wait_office(lambda p: p.get("Accepted") == [PREFIX] and p.get("Active") == [PREFIX]
+                    and conflict not in routes("a"))
+        print("PASS: automatic access, conflict recovery and withdrawal without receiver commands", flush=True)
         cli("lan", "mesh", "leave")
         group_ready("a", 1)
         group_ready("b", 1)
@@ -382,6 +406,8 @@ def run(binary, base, cleanup):
     for node, ping_args, dest in [("a", ["office"], "b"), ("b", [], "a")]:
         reply = json.loads(cli(node, "ping", *ping_args))
         assert reply["Reachable"] and reply["Address"] == VIP[dest]
+        result = json.loads(cli(node, "check", VIP[dest]))
+        assert result["TunnelMS"] > 0 and result["PingOK"], result
     for node, other in (("a", "b"), ("b", "a")):
         cmd(node, sys.executable, SCRIPT, "--probe", VIP[other], VIP[node])
     print("PASS: isolated Hub and clients, custom overlay, peers, bidirectional CLI/system ping, TCP and UDP", flush=True)

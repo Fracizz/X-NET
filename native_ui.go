@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,16 +17,18 @@ type desktopBackend interface {
 	Status() State
 	Apply([]string) error
 	Mesh([]string) (MeshView, error)
+	CheckPeer(string, ...string) (PeerCheck, error)
 	Probe(string, string, ...string) (ProbeResult, error)
 	Peers() ([]agent.Peer, error)
 	Preferences() Preferences
 	SetPreferences(bool, bool, bool, bool) error
 	ServiceStatus() (ServiceStatus, error)
 	ServiceAction(string) (ServiceStatus, error)
-	HubLogin(context.Context, string) (relay.Management, error)
+	HubLogin(context.Context, string, bool) (relay.Management, error)
 	HubDevice(context.Context, string) (relay.Management, error)
 	HubAction(context.Context, string) (relay.Management, error)
-	HubLogout()
+	HubLogout() error
+	JoinManagedHub() error
 }
 
 type desktopUI struct {
@@ -39,7 +41,9 @@ type desktopUI struct {
 	service                            ServiceStatus
 	hub                                *relay.Management
 	hubProblem                         string
-	deviceHub                          bool
+	deviceHub, hubSaved, hubLoggedOut  bool
+	legacyHub                          bool
+	starting                           bool
 	busy, compact, polling, hubPolling bool
 	generation                         uint64
 	modal                              *nativeForm
@@ -47,7 +51,8 @@ type desktopUI struct {
 	notice                             string
 	until                              time.Time
 	peers                              []agent.Peer
-	loaded                             bool
+	loaded, showCommands, showGrants   bool
+	grants                             []agent.Grant
 	chosen                             string
 	groupInput, groupError             string
 	failed, showDetails, showLinks     bool
@@ -63,6 +68,22 @@ type uiSnapshot struct {
 	service ServiceStatus
 }
 
+// Wait for the first local snapshot before offering enrollment.
+func (s *desktopUI) start() {
+	s.starting, s.busy = true, true
+	go func() {
+		v := s.read()
+		s.post(func() {
+			s.install(v)
+			s.starting, s.busy = false, false
+			m := s.state.Mesh
+			if s.hubSaved && s.choosing() && (m == nil || m.Address == "" && m.Problem == "") {
+				s.goPage("hub")
+			}
+		})
+	}()
+}
+
 func (s *desktopUI) read() uiSnapshot {
 	v := uiSnapshot{state: s.backend.Status(), prefs: s.backend.Preferences()}
 	svc, err := s.backend.ServiceStatus()
@@ -76,6 +97,7 @@ func (s *desktopUI) install(v uiSnapshot) {
 	before, after := s.state.Mesh, v.state.Mesh
 	if s.deviceHub && (after == nil || !after.Managed || !after.Admin || before == nil || before.Fingerprint != after.Fingerprint) {
 		s.hub, s.hubProblem, s.deviceHub = nil, "", false
+		s.legacyHub = false
 		if s.page == "hub" && s.modal != nil && s.modal.secret == "" {
 			s.dismiss()
 		}
@@ -150,13 +172,54 @@ func (s *desktopUI) run(work func() error, done func()) {
 func (s *desktopUI) apply(message string, args ...string) {
 	s.run(func() error { return s.backend.Apply(args) }, func() { s.toast(message) })
 }
+func (s *desktopUI) testConnection(address string, fingerprint ...string) {
+	var result PeerCheck
+	s.run(func() error {
+		var err error
+		result, err = s.backend.CheckPeer(address, fingerprint...)
+		return err
+	}, func() {
+		tunnel := "X-Net 隧道无回应"
+		if result.TunnelMS > 0 {
+			tunnel = fmt.Sprintf("X-Net 隧道正常（%d ms）", result.TunnelMS)
+		}
+		ping := "系统 Ping 无回应"
+		switch {
+		case result.PingError != "":
+			ping = "系统 Ping 未完成（" + result.PingError + "）"
+		case result.PingOK:
+			ping = "系统 Ping 正常"
+		}
+		message := address + " · " + tunnel + "，" + ping
+		if result.TunnelMS == 0 && !result.PingOK {
+			s.showError(errors.New(message))
+			return
+		}
+		if result.TunnelMS > 0 && !result.PingOK && result.PingError == "" {
+			message += "\n对端可能未允许 ICMP，请用实际需要的服务验证。"
+		}
+		s.toast(message)
+		if result.TunnelMS == 0 || !result.PingOK {
+			s.until = time.Now().Add(8 * time.Second)
+		}
+	})
+}
+
 func (s *desktopUI) meshApply(message string, args ...string) {
 	s.run(func() error { _, err := s.backend.Mesh(args); return err }, func() { s.toast(message) })
 }
 func (s *desktopUI) goPage(name string) {
 	s.page = name
+	s.legacyHub = false
 	s.notice = ""
 	s.groupInput, s.groupError = "", ""
+	if name == "hub" && s.hub == nil && !s.busy && !s.hubLoggedOut {
+		if s.hubSaved {
+			s.runHub("status", "", false)
+		} else if m := s.state.Mesh; m != nil && m.Managed && m.Admin {
+			s.runHub("status", "", true)
+		}
+	}
 }
 func (s *desktopUI) showError(err error) {
 	if s.modal != nil {
@@ -180,7 +243,7 @@ type nativeForm struct {
 	heading, description, submit, problem, secret string
 	fields                                        []inputField
 	expires                                       int64
-	danger                                        bool
+	danger, copyOnly, copied                      bool
 	onSubmit                                      func([]string)
 }
 
@@ -247,7 +310,7 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 				muted(c, fmt.Sprintf("剩余时间 %02d:%02d", left/60, left%60))
 			}
 		}
-		if m.secret != "" {
+		if m.secret != "" && !m.copyOnly {
 			mono(c, m.secret).Width(450).MaxLines(5).Border(1, hair)
 		}
 		if m.problem != "" {
@@ -265,13 +328,24 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 			}
 			s.btn(c, "cancel", label, "", s.dismiss)
 			if m.secret != "" {
-				s.btn(c, "copy-secret", "复制", "primary", func() {
+				copyLabel := "复制"
+				if m.copyOnly {
+					copyLabel = "复制配对码"
+					if m.copied {
+						copyLabel = "已复制，再次复制"
+					}
+				}
+				s.btn(c, "copy-secret", copyLabel, "primary", func() {
 					c.WriteClipboardThen(m.secret, func(err error) {
 						if s.modal != m {
 							return
 						}
 						if err != nil {
 							s.showError(err)
+							return
+						}
+						if m.copyOnly {
+							m.copied = true
 							return
 						}
 						s.dismiss()
@@ -321,6 +395,10 @@ var nativeTheme = desktopTheme()
 
 func (s *desktopUI) view(c *ui.Context) {
 	c.SetTheme(nativeTheme)
+	if s.starting {
+		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() { muted(c, "正在恢复本机网络…") })
+		return
+	}
 	t := c.Theme()
 	w, _ := c.Size()
 	s.compact = w < 1020
@@ -391,7 +469,8 @@ func (s *desktopUI) view(c *ui.Context) {
 		case s.page == "hub" || s.page == "settings":
 			act, page = s.manageActions, s.managePage
 		case s.page == "ai":
-			act, page = s.aiActions, s.aiPage
+			act, page = nil, s.aiPage
+			summary = "配对后，AI 可以在另一台电脑上执行任务、传输文件。"
 		case s.page == "overview" && s.choosing() && (m == nil || !m.Managed):
 			heading = "开始多设备组网"
 			act, page = nil, s.meshJoinPage
@@ -432,80 +511,4 @@ func (s *desktopUI) view(c *ui.Context) {
 		c.After(left)
 	}
 	s.drawModal(c)
-}
-
-var aliasPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
-
-func (s *desktopUI) aiActions(c *ui.Context) {
-	label := "读取已配对设备"
-	if s.loaded {
-		label = "刷新设备"
-	}
-	s.btn(c, "load-peers", label, "", func() {
-		var peers []agent.Peer
-		s.run(func() error { var err error; peers, err = s.backend.Peers(); return err }, func() { s.loaded = true; s.peers = peers; s.chosen = "" })
-	})
-}
-func (s *desktopUI) aiPage(c *ui.Context) {
-	t := c.Theme()
-	example := s.chosen
-	if example == "" {
-		for _, p := range s.peers {
-			if aliasPattern.MatchString(p.Name) {
-				example = p.Name
-				break
-			}
-		}
-	}
-	if example == "" {
-		example = "office-pc"
-	}
-	card(c, func() {
-		title(c, "Agent CLI X")
-		if !s.loaded {
-			muted(c, "按需读取本机已配对的设备，最多显示 50 台。")
-		} else if len(s.peers) == 0 {
-			muted(c, "尚无已配对设备")
-		}
-		for _, p := range s.peers {
-			line(c)
-			row(c, func() {
-				ui.Text(c, p.Name).FontWeight(550).SingleLine().Grow(1).MinWidth(0)
-				muted(c, p.OS)
-				if aliasPattern.MatchString(p.Name) {
-					label := "用于示例"
-					if p.Name == example {
-						label = "已选为示例"
-					}
-					s.btn(c, "pick-"+p.Name, label, "link", func() { s.chosen = p.Name })
-				}
-			})
-		}
-	})
-	card(c, func() {
-		title(c, "在终端或 AI 工具中调用")
-		muted(c, "加入网络不会授予任务或文件权限。配对时请核对对端 ai fingerprint，并从标准输入传入独立令牌。")
-		snippet := func(label, cmd string) {
-			full := ".\\x-net.exe " + cmd
-			row(c, func() {
-				ui.Text(c, label).FontSize(13).TextColor(t.TextMuted).Width(112).Shrink(0).MaxLines(2).Tooltip(label)
-				mono(c, full).Grow(1).MinWidth(0)
-				s.copy(c, "copy-"+cmd, "复制", full)
-			})
-		}
-		if m := s.state.Mesh; m != nil && m.Running && m.VirtualReady {
-			for _, p := range m.Peers {
-				if p.Online {
-					snippet("配对 "+p.Name, "ai pair-mesh "+p.Address+" xnet-"+strings.TrimPrefix(p.Address, "10.89.0.")+" sha256:替换为对端指纹")
-				}
-			}
-		} else if dualReady(s.state) {
-			snippet("配对 "+s.state.PeerAddress, "ai pair xnet-peer sha256:替换为对端指纹")
-		}
-		snippet("查看组网状态", "status")
-		snippet("执行任务", "ai --json exec "+example+" \"hostname\"")
-		snippet("发送文件", "ai put "+example+" ./report.txt work:report.txt")
-		snippet("取回文件", "ai get "+example+" work:report.txt ./received.txt")
-		snippet("获取 AI 操作说明", "skill")
-	})
 }

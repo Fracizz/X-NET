@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"x-net/internal/adapter"
 )
 
 // A candidate is only a local suggestion. Discovering a route never advertises
@@ -25,7 +27,7 @@ type candidateSet struct {
 }
 
 func (s *candidateSet) add(name string, p Prefix, via netip.Addr, metric uint64) {
-	if name == "" || strings.EqualFold(name, "X-Net") || !valid(p, s.overlay) {
+	if name == "" || adapter.IsTunnelName(name) || !valid(p, s.overlay) {
 		return
 	}
 	c := Candidate{CIDR: p, Interface: name}

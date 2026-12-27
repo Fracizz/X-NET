@@ -49,6 +49,7 @@ type Desk struct {
 	ops   sync.Mutex
 	mu    sync.Mutex
 	state State
+	check *tunnelCheck
 	cfg   runConfig
 	stop  context.CancelFunc
 	done  chan struct{}
@@ -347,6 +348,7 @@ func (d *Desk) connect(parent context.Context, c runConfig, h relay.Hello, priv 
 	var peerReady atomic.Bool
 	var gw *lan.Gateway
 	var link *wire.Link
+	check := new(tunnelCheck)
 	pongs := make(chan int64, 1)
 	firstRequest := make(chan struct{}, 1)
 	ready := make(chan struct{})
@@ -373,6 +375,10 @@ func (d *Desk) connect(parent context.Context, c runConfig, h relay.Hello, priv 
 					default:
 					}
 				} else if b[20]&127 == 2 {
+					if ts < 0 {
+						check.receive(ts)
+						return
+					}
 					select {
 					case pongs <- ts:
 					default:
@@ -398,9 +404,11 @@ func (d *Desk) connect(parent context.Context, c runConfig, h relay.Hello, priv 
 			return nil, nil, err
 		}
 	}
+	ctx, cancel := context.WithCancel(parent)
+	check.ctx = ctx
+	check.send = func(id int64) { link.Write(heartbeat(1, id)) }
 	v.link.Store(link)
 	close(ready)
-	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	d.set(func(s *State) {
 		*s = initial(c)
@@ -408,6 +416,7 @@ func (d *Desk) connect(parent context.Context, c runConfig, h relay.Hello, priv 
 		s.PeerName = h.Name
 		s.Offered = h.Shared
 		s.Phase = "verifying"
+		d.check = check
 	})
 	go func() {
 		defer close(done)
@@ -470,6 +479,9 @@ func (d *Desk) connect(parent context.Context, c runConfig, h relay.Hello, priv 
 	return link, func() {
 		cancel()
 		<-done
+		d.mu.Lock()
+		d.check = nil
+		d.mu.Unlock()
 		v.link.Store(nil)
 		link.Close()
 		if gw != nil {

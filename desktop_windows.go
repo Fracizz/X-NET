@@ -67,6 +67,7 @@ func desktop(p *profile) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	view := newDesktopUI(ctx, panel)
+	view.hubSaved = panel.manager.initStore(p.mesh.dir, protectProfile, unprotectProfile)
 	mygo.App.SetMenu(nil)
 
 	var w *mygo.Window
@@ -106,7 +107,7 @@ func desktop(p *profile) error {
 				}
 			})
 		}
-		view.poll(true)
+		view.start()
 		w.OnClosed(cancel)
 		go func() {
 			t := time.NewTicker(time.Second)

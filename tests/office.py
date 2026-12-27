@@ -175,7 +175,6 @@ def scenario(name, binary, base, code, relay, uplink):
         cmd("home", "ping", "-n", "-c", "1", "-W", "4", OFFICE)
         mesh("office", "share", HOME, LAN)
         wait("offer", lambda: LAN in (peer("home").get("Offered") or []))
-        mesh("home", "accept", OFFICE, LAN)
         active = wait("route active", lambda: LAN in (peer("home").get("Active") or []))
         assert "dev X-Net" in cmd("home", "ip", "route", "get", SERVER)
         cmd("home", "ping", "-n", "-c", "1", "-W", "4", SERVER)

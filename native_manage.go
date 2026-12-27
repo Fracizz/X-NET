@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,14 +15,24 @@ func (s *desktopUI) manageActions(c *ui.Context) {
 	if s.page != "hub" || s.hub == nil {
 		return
 	}
+	if s.legacyHub {
+		s.btn(c, "back-to-group", "返回多设备网络", "quiet", func() { s.legacyHub = false })
+	}
 	s.btn(c, "refresh-hub", "刷新", "", func() { s.hubCommand("status", "") })
-	s.btn(c, "logout-hub", "退出管理", "", func() {
-		s.run(func() error {
-			s.backend.HubLogout()
-			return nil
-		}, func() {
-			s.hub, s.hubProblem, s.deviceHub = nil, "", false
-		})
+	s.btn(c, "logout-hub", "退出管理", "", s.logoutHub)
+}
+
+func (s *desktopUI) logoutHub() {
+	s.run(s.backend.HubLogout, func() {
+		s.hub, s.hubProblem, s.deviceHub, s.hubSaved, s.hubLoggedOut = nil, "", false, false, true
+		s.legacyHub = false
+		s.toast("已退出管理并清除本机保存的管理码，组网连接不受影响")
+	})
+}
+
+func (s *desktopUI) joinManagedHub() {
+	s.ask("本机加入此网络？", "本机将以管理员身份加入 "+s.hub.Host+"，并随客户端自动连接。成员可访问本机虚拟 IP 上开放的服务。", "确认加入", false, nil, func([]string) {
+		s.run(s.backend.JoinManagedHub, func() { s.goPage("overview"); s.toast("已加入 Hub 网络") })
 	})
 }
 
@@ -32,6 +43,22 @@ func (s *desktopUI) managePage(c *ui.Context) {
 	}
 	m := s.hub
 	if m == nil {
+		if s.hubSaved {
+			card(c, func() {
+				row(c, func() {
+					group(c, func() {
+						title(c, "已保存 Hub 管理码")
+						if s.busy {
+							muted(c, "正在连接 Hub…")
+						} else {
+							muted(c, "可重新连接，或输入新的管理码。")
+						}
+					})
+					s.btn(c, "retry-hub", "重新连接", "", func() { s.runHub("status", "", false) })
+					s.btn(c, "forget-hub", "忘记管理码", "danger", s.logoutHub)
+				})
+			})
+		}
 		card(c, func() {
 			row(c, func() {
 				hero(c, iconHub, c.Theme().Accent)
@@ -56,16 +83,23 @@ func (s *desktopUI) managePage(c *ui.Context) {
 	if s.hubProblem != "" {
 		note(c, "刷新失败，以下为上次状态。"+s.hubProblem)
 	}
-	if m.GroupEnabled {
+	if m.GroupEnabled && !s.legacyHub {
 		card(c, func() {
 			row(c, func() {
 				group(c, func() {
 					title(c, "多设备网络")
-					muted(c, fmt.Sprintf("已加入 %d / 17 台设备", len(m.Members)))
+					ui.Text(c, "Hub 地址  "+m.Host).FontSize(13).TextColor(c.Theme().TextMuted).SingleLine().Selectable().Tooltip(m.Host)
 				})
+				muted(c, fmt.Sprintf("已加入 %d / 17 台设备", len(m.Members)))
 				if m.TimedEnrollment {
-					s.btn(c, "group-invite", "邀请设备", "primary", func() { s.inviteDevice(s.deviceHub, "") })
+					if len(m.Members) > 0 || s.deviceHub {
+						s.btn(c, "group-invite", "邀请设备", "primary", func() { s.inviteDevice(s.deviceHub, "") })
+					}
 					s.more(c, "admin-options", "管理选项", func(menu *ui.Menu) {
+						if menu.Item("旧版双端管理").Chosen() {
+							s.legacyHub = true
+						}
+						menu.Separator()
 						if menu.Item("重置管理码").Danger().Chosen() {
 							s.rotateAdmin(false)
 						}
@@ -75,6 +109,16 @@ func (s *desktopUI) managePage(c *ui.Context) {
 					})
 				}
 			})
+			if m.TimedEnrollment && !s.deviceHub && s.choosing() && (s.state.Mesh == nil || !s.state.Mesh.Managed) {
+				line(c)
+				row(c, func() {
+					group(c, func() {
+						title(c, "本机尚未加入此网络")
+						muted(c, "加入后可通过虚拟 IP 与其他设备互访。")
+					})
+					s.btn(c, "join-managed-hub", "本机加入网络", "primary", s.joinManagedHub)
+				})
+			}
 			if !m.TimedEnrollment {
 				muted(c, "请升级 Hub 后使用限时邀请。")
 			}
@@ -127,8 +171,10 @@ func (s *desktopUI) managePage(c *ui.Context) {
 				})
 			}
 		})
-		title(c, "双端网络")
+		muted(c, "每 5 秒刷新。退出管理会清除本机保存的管理码，不会退出网络。")
+		return
 	}
+	title(c, "旧版双端管理")
 	online := 0
 	for _, slot := range m.Slots {
 		if slot.Online {
@@ -149,7 +195,7 @@ func (s *desktopUI) managePage(c *ui.Context) {
 			})
 		}
 	})
-	muted(c, "每 5 秒刷新。流量仅统计本次连接经 Hub 成功中继的数据。关闭到托盘会保留管理会话，请在离开前退出管理。")
+	muted(c, "每 5 秒刷新。流量仅统计本次连接经 Hub 成功中继的数据。退出管理会清除本机保存的管理码，不会退出网络。")
 }
 
 func hubMetric(c *ui.Context, label, value string) {
@@ -226,15 +272,20 @@ func (s *desktopUI) hubSlot(c *ui.Context, slot relay.SlotStatus) {
 }
 
 func (s *desktopUI) loginHub() {
-	s.ask("连接 Hub 管理", "管理码只在当前窗口使用。请勿将它分发给普通设备。",
-		"连接", false, []inputField{{Label: "Hub 管理码", Placeholder: "粘贴以 xna1. 开头的管理码", Secret: true}},
+	s.ask("连接 Hub 管理", "管理码加密保存在当前 Windows 账户下。共用电脑请选择「仅本次」。退出管理会清除已保存的管理码。",
+		"连接", false, []inputField{
+			{Label: "Hub 管理码", Placeholder: "粘贴以 xna1. 开头的管理码", Secret: true},
+			{Label: "登录方式", Value: "记住管理码", Choices: []string{"记住管理码", "仅本次"}},
+		},
 		func(v []string) {
+			remember := v[1] == "记住管理码"
 			var result relay.Management
 			s.run(func() error {
 				var err error
-				result, err = s.backend.HubLogin(s.ctx, v[0])
+				result, err = s.backend.HubLogin(s.ctx, v[0], remember)
 				return err
 			}, func() {
+				s.hubSaved, s.hubLoggedOut = remember, false
 				result.Invite = ""
 				s.hub, s.hubProblem, s.deviceHub = &result, "", false
 			})
@@ -247,9 +298,14 @@ func (s *desktopUI) hubCommand(action, slot string) {
 func (s *desktopUI) runHub(action, slot string, device bool) {
 	fetch := s.hubBackend(device)
 	var result relay.Management
+	var saveFailed bool
 	s.run(func() error {
 		var err error
 		result, err = fetch(s.ctx, action)
+		if errors.Is(err, errHubSave) && result.Invite != "" {
+			saveFailed = true
+			return nil
+		}
 		return err
 	}, func() {
 		// Invitations belong to the explicit reveal dialog only. Never cache
@@ -273,10 +329,15 @@ func (s *desktopUI) runHub(action, slot string, device bool) {
 				s.deviceHub = false
 			}
 			s.reveal("新 Hub 管理码", "仅交给管理员。旧管理码和未使用的邀请已失效，请妥善保存。", invite)
+			if saveFailed {
+				s.modal.problem = "新管理码已生效，但未能保存到本机。请复制新码，下次重新登录。"
+			}
 			return
 		}
 		if slot == "" {
-			s.toast("Hub 状态已更新")
+			if action != "status" {
+				s.toast("Hub 状态已更新")
+			}
 			return
 		}
 		s.reveal("设备 "+slot+" 的邀请码", "请私下交给这台设备的使用者。复制后请留意系统剪贴板历史。", invite)

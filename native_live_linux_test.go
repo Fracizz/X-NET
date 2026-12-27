@@ -39,6 +39,10 @@ func (b *livePanel) Mesh(args []string) (v MeshView, err error) {
 	err = b.call(&v, append([]string{"mesh"}, args...)...)
 	return
 }
+func (b *livePanel) CheckPeer(address string, fingerprint ...string) (v PeerCheck, err error) {
+	err = b.call(&v, append([]string{"check", address}, fingerprint...)...)
+	return
+}
 func (b *livePanel) Probe(host, port string, scope ...string) (v ProbeResult, err error) {
 	err = b.call(&v, append([]string{"probe", host, port}, scope...)...)
 	return
@@ -46,13 +50,13 @@ func (b *livePanel) Probe(host, port string, scope ...string) (v ProbeResult, er
 func (b *livePanel) Peers() ([]agent.Peer, error)          { return agent.Peers() }
 func (b *livePanel) Preferences() Preferences              { return Preferences{} }
 func (b *livePanel) ServiceStatus() (ServiceStatus, error) { return ServiceStatus{}, nil }
-func (b *livePanel) HubLogin(ctx context.Context, code string) (relay.Management, error) {
-	return b.manager.login(ctx, code)
+func (b *livePanel) HubLogin(ctx context.Context, code string, remember bool) (relay.Management, error) {
+	return b.manager.login(ctx, code, remember)
 }
 func (b *livePanel) HubAction(ctx context.Context, act string) (relay.Management, error) {
 	return b.manager.manage(ctx, act)
 }
-func (b *livePanel) HubLogout() { b.manager.logout() }
+func (b *livePanel) HubLogout() error { return b.manager.logout() }
 
 func TestLiveNative(t *testing.T) {
 	mode := os.Getenv("XNET_NATIVE_MODE")
@@ -88,6 +92,57 @@ func TestLiveNative(t *testing.T) {
 		wait()
 	}
 	switch mode {
+	case "ai-issue":
+		click("AI 调度")
+		click("生成配对码")
+		click("授权并生成")
+		click("复制配对码")
+		if !strings.HasPrefix(v.Clipboard(), "xai1:") || s.modal == nil || !s.modal.copied || v.HasText(v.Clipboard()) {
+			t.Fatal("expected private code and visible identity check")
+		}
+		if err := os.WriteFile(os.Getenv("XNET_PAIR_FILE"), []byte(v.Clipboard()), 0600); err != nil {
+			t.Fatal(err)
+		}
+		click("关闭")
+	case "ai-start":
+		click("AI 调度")
+		click("管理授权")
+		click("启动本机服务")
+		click("确认启动")
+		if s.failed {
+			t.Fatal(s.notice)
+		}
+	case "ai-connect":
+		click("AI 调度")
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.SetClipboard(string(data))
+		click("粘贴配对码")
+		if s.modal == nil || s.loaded {
+			t.Fatal("expected confirmation before pairing")
+		}
+		click("确认连接")
+		if !s.loaded || len(s.peers) != 1 || s.peers[0].OS != "linux" {
+			t.Fatal("pairing not visible")
+		}
+		click("验证连接")
+		if s.failed || !strings.Contains(s.notice, "授权有效") {
+			t.Fatal("connection verification failed")
+		}
+		click("查看命令")
+		if !v.HasText(".\\x-net.exe ai --json exec " + s.peers[0].Name + " \"hostname\"") {
+			t.Fatal("wrong alias")
+		}
+	case "ai-revoke":
+		click("AI 调度")
+		click("管理授权")
+		click("撤销")
+		click("确认撤销")
+		if len(s.grants) != 0 {
+			t.Fatal("grant still present")
+		}
 	case "device-invite":
 		click("邀请设备")
 		click("生成邀请码")
@@ -145,6 +200,9 @@ func TestLiveNative(t *testing.T) {
 		click("取消")
 	case "live":
 		click("测试连接")
+		if !strings.Contains(s.notice, "X-Net 隧道正常") || !strings.Contains(s.notice, "系统 Ping 正常") {
+			t.Fatal(s.notice)
+		}
 		nativeShot(t, v, "live-overview")
 		click("AI 调度")
 		click("读取已配对设备")
@@ -153,6 +211,8 @@ func TestLiveNative(t *testing.T) {
 		}
 		click("Hub 管理")
 		click("输入管理码")
+		click("仅本次")
+		click("Hub 管理码")
 		data, _ := io.ReadAll(os.Stdin)
 		v.Type(strings.TrimSpace(string(data)))
 		click("连接")
@@ -160,6 +220,14 @@ func TestLiveNative(t *testing.T) {
 			t.Fatal("expected isolated hub")
 		}
 		nativeShot(t, v, "live-hub")
+		if v.HasText("设备 A") || v.HasText("设备 B") {
+			t.Fatal("dual slots leaked into multi-device management")
+		}
+		click("管理选项")
+		if err := v.ChooseMenuItem("旧版双端管理"); err != nil {
+			t.Fatal(err)
+		}
+		v.Frame()
 		click("查看邀请码")
 		if s.modal == nil || !strings.HasPrefix(s.modal.secret, "xn1.") {
 			t.Fatal("invite missing")

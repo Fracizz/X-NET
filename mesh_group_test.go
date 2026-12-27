@@ -20,14 +20,15 @@ func TestHubGrantsFollowKeyAndAddress(t *testing.T) {
 	_, other, _ := wire.Generate()
 	addr := netip.MustParseAddr("10.89.0.2")
 	c.Peers = []MeshPeer{{Name: "旧名称", Address: addr, Key: peer, Shared: []Prefix{netip.MustParsePrefix("192.168.1.0/24")}, Accepted: []Prefix{netip.MustParsePrefix("192.168.2.0/24")}}}
+	c.Peers[0].Dropped = []Prefix{netip.MustParsePrefix("192.168.3.0/24")}
 	roster := []relay.Member{{Name: "本机", Key: self, Address: c.Address}, {Name: "新名称", Key: peer, Address: addr}}
 	next, restart, err := groupConfig(c, roster)
-	if err != nil || restart || next.Name != "本机" || next.Peers[0].Name != "新名称" || len(next.Peers[0].Shared) != 1 || len(next.Peers[0].Accepted) != 1 {
+	if err != nil || restart || next.Name != "本机" || next.Peers[0].Name != "新名称" || len(next.Peers[0].Shared) != 1 || len(next.Peers[0].Accepted) != 1 || len(next.Peers[0].Dropped) != 1 {
 		t.Fatal("rename did not preserve grants", err)
 	}
 	roster[1].Key = other
 	next, restart, err = groupConfig(c, roster)
-	if err != nil || !restart || len(next.Peers[0].Shared)+len(next.Peers[0].Accepted) != 0 {
+	if err != nil || !restart || len(next.Peers[0].Shared)+len(next.Peers[0].Accepted)+len(next.Peers[0].Dropped) != 0 {
 		t.Fatal("address reuse transferred grants", err)
 	}
 	p := profile{mesh: meshManager{managed: true, c: next}}
@@ -66,7 +67,7 @@ func TestOfflineForgetKeepsManualNetwork(t *testing.T) {
 func TestMeshProbeScopeAndRouteProblems(t *testing.T) {
 	m := *meshFixture().Mesh
 	peer := &m.Peers[0]
-	peer.Accepted = peer.Offered
+	peer.Active = nil
 	peer.routeProblems(m, peer.Accepted)
 	if peer.RouteProblems["192.168.252.0/24"] != "本机路由冲突，自动重试" {
 		t.Fatal(peer.RouteProblems)
@@ -102,7 +103,7 @@ func TestManagedLifecycle(t *testing.T) {
 	server.TLS = server.Config.TLSConfig
 	server.StartTLS()
 	defer server.Close()
-	p := profile{d: newDesk()}
+	p := &profile{d: newDesk()}
 	p.setupMesh(filepath.Join(root, "client"))
 	defer p.closeMesh()
 	call := func(args ...string) MeshView {
@@ -127,19 +128,28 @@ func TestManagedLifecycle(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	code := h.AdminCode()
-	self := call("join", code)
+	var manager hubManager
+	manager.initStore(p.mesh.dir, fakeProtection, fakeProtection)
+	if _, err := manager.login(t.Context(), h.AdminCode(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.join(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.logout(); err != nil {
+		t.Fatal(err)
+	}
+	self := call("status")
 	if !self.VirtualReady || !self.Admin {
 		t.Fatal("missing adapter")
 	}
 	wait(func(v MeshView) bool { return v.Relays[0].Online })
-	nic := p.mesh.net.tun.Load()
 	_, other, _ := wire.Generate()
 	v, err := p.dispatch([]string{"mesh", "invite"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	code = v.(string)
+	code := v.(string)
 	device, _ := relay.NewDeviceCode(code)
 	members, err := relay.SyncGroup(t.Context(), device, other, "other", code, false)
 	if err != nil {
@@ -147,6 +157,18 @@ func TestManagedLifecycle(t *testing.T) {
 	}
 	wait(func(v MeshView) bool { return len(v.Peers) == 1 })
 	call("share", members[1].Address.String(), "192.168.77.17/32")
+	call("rename", "重启测试")
+	p.closeMesh()
+	reopened := &profile{d: newDesk()}
+	reopened.setupMesh(filepath.Join(root, "client"))
+	defer reopened.closeMesh()
+	p = reopened
+	wait(func(v MeshView) bool { return v.Running && v.VirtualReady && v.Relays[0].Online })
+	resumed := call("status")
+	if !resumed.Admin || !resumed.AutoStart || resumed.Name != "重启测试" || resumed.Address != self.Address || resumed.Fingerprint != self.Fingerprint || len(resumed.Peers) != 1 || len(resumed.Peers[0].Shared) != 1 || resumed.Peers[0].Shared[0].String() != "192.168.77.17/32" {
+		t.Fatal("failed to restore Hub identity, peers or grants", resumed)
+	}
+	nic := p.mesh.net.tun.Load()
 	for _, action := range []string{"rotate-admin", members[1].RemoveAction()} {
 		if _, err = relay.Manage(t.Context(), h.AdminCode(), action); err != nil {
 			t.Fatal(err)

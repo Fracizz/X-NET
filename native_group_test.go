@@ -93,6 +93,9 @@ func TestNativeGroupMembers(t *testing.T) {
 	r.s.hub = &relay.Management{GroupEnabled: true, TimedEnrollment: true, GroupAdmin: true, LastSeen: map[string]int64{"10.89.0.1": 1800000000}, Host: "hub.example.com:16004", Overlay: "10.88.0.0/30", Members: []relay.Member{{Name: "家里主机", Address: netip.MustParseAddr("10.89.0.1")}}, Slots: [2]relay.SlotStatus{{Slot: "A", Address: "10.88.0.1"}, {Slot: "B", Address: "10.88.0.2"}}}
 	r.click("Hub 管理")
 	nativeShot(t, r.v, "group-admin")
+	if !r.v.HasText("已加入 1 / 17 台设备") || !r.v.HasText("hub.example.com:16004") || r.v.HasText("设备 A") || r.v.HasText("设备 B") || r.v.HasText("10.88.0.0/30") {
+		t.Fatal(r.v.Texts())
+	}
 	r.s.hub.Members[0].Admin = true
 	r.v.Frame()
 	r.click("取消管理员")

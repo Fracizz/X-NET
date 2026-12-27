@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 	"sync"
@@ -94,6 +95,8 @@ func (m *meshManager) view() MeshView {
 					v.Path = "direct"
 				}
 				v.Offered = p.offered
+				v.Accepted = spec.acceptedRoutes(v.Offered)
+				v.RouteProblems = maps.Clone(p.skipped)
 				if s.VirtualReady {
 					v.Active = slices.Clone(p.active)
 				}
@@ -107,7 +110,7 @@ func (m *meshManager) view() MeshView {
 }
 func (v *MeshPeerView) routeProblems(s MeshView, conflicts []Prefix) {
 	for _, r := range v.Accepted {
-		if slices.Contains(v.Active, r) {
+		if slices.Contains(v.Active, r) || v.RouteProblems[r.String()] != "" {
 			continue
 		}
 		var reason string
@@ -265,6 +268,18 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 			return m.view(), nil
 		}
 		args = []string{"autostart", "off"}
+	case "share":
+		// Automatic routes are intentionally absent from the persisted config.
+		// Never export one as a local share to a third device.
+		if len(args) == 3 {
+			if r, err := netip.ParsePrefix(args[2]); err == nil {
+				for _, peer := range m.view().Peers {
+					if slices.ContainsFunc(peer.Active, r.Overlaps) {
+						return MeshView{}, errors.New("不能转发已接入的网段，请先关闭接入")
+					}
+				}
+			}
+		}
 	case "accept":
 		if len(args) != 3 {
 			return MeshView{}, errors.New("请指定对端和网段")
@@ -300,7 +315,7 @@ func (p *profile) meshCommand(args []string) (MeshView, error) {
 
 // The new configuration is already durable. Fail closed on a partial update.
 func (m *meshManager) refreshPeers() error {
-	if err := m.net.updatePeers(m.c.Peers); err != nil {
+	if err := m.net.updatePeers(m.c); err != nil {
 		m.stop()
 		m.problem = err.Error()
 		return err
@@ -308,6 +323,9 @@ func (m *meshManager) refreshPeers() error {
 	return nil
 }
 func (p *profile) dispatch(args []string) (any, error) {
+	if len(args) > 0 && args[0] == "check" {
+		return p.checkPeer(args[1:])
+	}
 	if len(args) >= 2 && args[0] == "mesh" {
 		switch args[1] {
 		case "invite", "invitations", "revoke", "manage":

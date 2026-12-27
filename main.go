@@ -24,7 +24,7 @@ import (
 //go:embed SKILL.md
 var skill string
 
-const appVersion = "0.7.0-beta.3"
+const appVersion = "0.7.0-rc.4"
 
 const usage = "X-Net " + appVersion + `  |  Windows / Linux x64 • 多设备组网
   x-net                          Windows 桌面
@@ -38,7 +38,8 @@ const usage = "X-Net " + appVersion + `  |  Windows / Linux x64 • 多设备组
   x-net mesh add - | remove IP            从标准输入导入设备卡或按虚拟 IP 移除
   x-net mesh relay add - | remove HOST:PORT   导入中继码或移除中继
   x-net mesh endpoint add|remove IP:PORT  更新设备卡的直连地址
-  x-net mesh share|unshare|accept|drop PEER_IP CIDR   按设备授权网段
+  x-net mesh share|unshare PEER_IP CIDR   向指定设备共享或撤销网段
+  x-net mesh drop|accept PEER_IP CIDR     关闭或恢复接入，默认自动接入
   x-net mesh autostart on|off             下次启动客户端时加入多设备网络
   x-net relay -host HOST:16006 [-listen :16006] [-data relay.json] [-code]
   x-net hub -host HOST:PORT [-listen :16004] [-data hub.json] [-overlay 10.88.0.0/30] [-codes | -admin-code]
@@ -48,6 +49,7 @@ const usage = "X-Net " + appVersion + `  |  Windows / Linux x64 • 多设备组
   x-net daemon [--userspace]     前台运行客户端，可选仅提供子网共享
   x-net status                   读取本机和对端状态 (JSON)
   x-net peers                    查询对端的虚拟地址和网卡状态
+  x-net check 虚拟IP            分别测试 X-Net 隧道和系统 Ping
   x-net ping [名称或虚拟IP]       通过系统 ICMP 验证当前对端
   x-net ai pair-mesh IP NAME SHA256 [PORT]  配对指定在线设备
   x-net ai pair NAME SHA256 [PORT] 通过虚拟 IP 配对，令牌从标准输入读取

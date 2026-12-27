@@ -8,13 +8,13 @@ import (
 	"net/netip"
 	"os"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/logging"
 	"github.com/pion/stun/v4"
+	"x-net/internal/adapter"
 	"x-net/internal/wire"
 )
 
@@ -90,7 +90,7 @@ func (p *directPath) connectICE(ctx context.Context, me, peer netip.Addr, blocke
 	opts := []ice.AgentOption{
 		ice.WithLoggerFactory(log), ice.WithMulticastDNSMode(ice.MulticastDNSModeDisabled),
 		ice.WithNetworkTypes([]ice.NetworkType{ice.NetworkTypeUDP4, ice.NetworkTypeUDP6}),
-		ice.WithInterfaceFilter(func(name string) bool { return !strings.EqualFold(name, "X-Net") }),
+		ice.WithInterfaceFilter(func(name string) bool { return !adapter.IsTunnelName(name) }),
 		ice.WithIPFilter(filter), ice.WithRemoteIPFilter(filter),
 		ice.WithKeepaliveInterval(time.Second), ice.WithDisconnectedTimeout(3500 * time.Millisecond),
 		ice.WithFailedTimeout(12 * time.Second), ice.WithSTUNGatherTimeout(2 * time.Second),

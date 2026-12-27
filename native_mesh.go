@@ -11,8 +11,11 @@ import (
 
 func (s *desktopUI) meshJoinPage(c *ui.Context) {
 	note(c, s.state.Problem)
-	s.groupJoinCard(c)
 	m := s.state.Mesh
+	if m != nil {
+		note(c, m.Problem)
+	}
+	s.groupJoinCard(c)
 	card(c, func() {
 		row(c, func() {
 			tile(c, iconMesh, 40, c.Theme().Accent)
@@ -107,7 +110,7 @@ func meshSummary(m *MeshView) string {
 // Preview and confirmation operate on exactly the same card. The preview
 // contains only public information, never the original pasted value.
 func (s *desktopUI) addMeshPeer() {
-	s.ask("添加设备", "仅添加可信设备。对方可以访问本机虚拟 IP 上开放的服务。共享内网地址需单独授权。", "核对设备", false,
+	s.ask("添加设备", "仅添加可信设备。对方可以访问本机虚拟 IP 上开放的服务。对方共享给你的网段会自动接入。", "核对设备", false,
 		[]inputField{{Label: "对方的设备卡", Placeholder: "粘贴 xnp1. 开头的设备卡"}}, func(v []string) {
 			card := v[0]
 			var peer MeshPeerView
@@ -141,7 +144,7 @@ func (s *desktopUI) grantArgs(peer MeshPeerView, action, prefix string) []string
 
 func (s *desktopUI) shareMeshRoute(peer MeshPeerView) {
 	args := s.grantArgs(peer, "share", "")
-	s.ask("共享网段", "仅向 "+peer.Name+"（"+peer.Address+"）授权。单个 IP 将按 /32 共享，授权会保存在本机。", "确认共享", false,
+	s.ask("共享网段", "仅向 "+peer.Name+"（"+peer.Address+"）授权。对方默认自动接入。单个 IP 按 /32 共享，授权会保存在本机。", "确认共享", false,
 		[]inputField{{Label: "选择或输入内网目标", Placeholder: "192.168.252.17 或 192.168.252.0/24", Candidates: s.state.Candidates}}, func(v []string) {
 			target := v[0]
 			if !strings.Contains(target, "/") {
@@ -282,7 +285,7 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 			})
 			if p.Online {
 				s.btn(c, key+"-ping", "测试连接", "", func() {
-					s.apply(p.Name+" 可以连通", "ping", p.Address)
+					s.testConnection(p.Address, p.Fingerprint)
 				})
 			}
 			s.btn(c, key+"-share", "共享网段", "", func() { s.shareMeshRoute(p) })
@@ -348,15 +351,19 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 			cidr := prefix.String()
 			accepted := slices.Contains(p.Accepted, prefix)
 			active := slices.Contains(p.Active, prefix)
-			status, label, cmd := "对方共享，未接入", "接入", "accept"
+			status := "对方共享，本机已关闭"
 			if accepted {
-				status, label, cmd = p.RouteProblems[cidr], "取消接入", "drop"
+				status = p.RouteProblems[cidr]
 				if active {
 					status = "对方共享，已接入"
 				}
 			}
 			subnet(key+"-route-"+cidr, "接入", prefix, status, accepted, active, func() {
-				s.confirmMesh(label, p.Name+"（"+p.Address+"） · "+cidr+"\n接入设置会保存在本机。", accepted, s.grantArgs(p, cmd, cidr)...)
+				if accepted {
+					s.confirmMesh("取消接入", p.Name+"（"+p.Address+"） · "+cidr+"\n本机会记住此选择，重新连接后也不会自动接入该网段。", true, s.grantArgs(p, "drop", cidr)...)
+				} else {
+					s.meshApply("已恢复接入 "+cidr, s.grantArgs(p, "accept", cidr)...)
+				}
 			})
 		}
 		for _, prefix := range p.Shared {

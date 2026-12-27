@@ -1,4 +1,4 @@
-// Package agent provides the explicit ai command and a read-only desktop peer list.
+// Package agent provides the explicit ai command and desktop pairing operations.
 package agent
 
 import (

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -108,5 +110,137 @@ func TestNativePreferenceGuards(t *testing.T) {
 	check("卸载服务", ui.RoleButton, false)
 	if !tt.HasText("P2P 直连") {
 		t.Error("missing service transport")
+	}
+}
+
+type testHubPanel struct {
+	*recordingBackend
+	hubManager
+}
+
+func (b *testHubPanel) HubLogin(ctx context.Context, code string, remember bool) (relay.Management, error) {
+	return b.login(ctx, code, remember)
+}
+func (b *testHubPanel) HubAction(ctx context.Context, action string) (relay.Management, error) {
+	return b.manage(ctx, action)
+}
+func (b *testHubPanel) HubLogout() error { return b.logout() }
+func (b *testHubPanel) JoinManagedHub() error {
+	b.calls <- "join managed"
+	return nil
+}
+
+func TestNativeRememberedHub(t *testing.T) {
+	h := testDesktopHub(t)
+	dir := t.TempDir()
+	open := func(st State) *nativeRig {
+		r := newNativeRig(t, "overview", st, 860, 590)
+		b := &testHubPanel{recordingBackend: r.b}
+		r.s.backend = b
+		r.s.hubSaved = b.initStore(dir, fakeProtection, fakeProtection)
+		r.s.start()
+		r.v.Frame()
+		if r.v.HasText("粘贴并加入") {
+			t.Fatal("empty enrollment screen shown during startup")
+		}
+		r.waitHub()
+		return r
+	}
+	idle := State{Phase: "idle"}
+	r := open(idle)
+	r.click("Hub 管理")
+	r.click("输入管理码")
+	nativeShot(t, r.v, "remember-hub")
+	r.v.Type(h.AdminCode())
+	r.click("连接")
+	r.waitHub()
+	if r.s.hub == nil || !r.s.hubSaved || r.v.HasText(h.AdminCode()) {
+		t.Fatal("login was not remembered")
+	}
+	r = open(idle)
+	if r.s.page != "hub" || !r.v.HasText("本机加入网络") || !r.v.HasText(h.Codes[0].Host) || r.v.HasText(h.AdminCode()) {
+		t.Fatal(r.v.Texts())
+	}
+	nativeShot(t, r.v, "remembered-hub")
+	if !r.v.HasText("已加入 0 / 17 台设备") {
+		t.Fatal(r.v.Texts())
+	}
+	for _, legacy := range []string{"设备 A", "设备 B", "0 / 2", "10.88.0.", "查看邀请码", "重置邀请码", "双端网络"} {
+		if r.v.HasText(legacy) {
+			t.Fatalf("unexpected %s on Hub page", legacy)
+		}
+	}
+	r.click("管理选项")
+	if err := r.v.ChooseMenuItem("旧版双端管理"); err != nil {
+		t.Fatal(err)
+	}
+	r.v.Frame()
+	if !r.v.HasText("设备 A") || !r.v.HasText("设备 B") || r.v.HasText("已加入 0 / 17 台设备") {
+		t.Fatal(r.v.Texts())
+	}
+	r.click("返回多设备网络")
+	if r.v.HasText("设备 A") {
+		t.Fatal("legacy view still visible")
+	}
+	r.click("本机加入网络")
+	r.idle()
+	r.click("确认加入")
+	r.sent("join managed")
+	st := meshFixture()
+	st.Mesh.Managed, st.Mesh.Admin = true, true
+	r = open(st)
+	if r.s.page != "overview" || !r.v.HasText(st.Mesh.Address) || r.v.HasText("粘贴并加入") {
+		t.Fatal("network must take priority over saved login")
+	}
+	r.click("Hub 管理")
+	r.waitHub()
+	if r.v.HasText("本机加入网络") {
+		t.Fatal("offered to rejoin")
+	}
+	r.click("退出管理")
+	r.waitHub()
+	if r.s.hubSaved || r.s.hub != nil || !r.s.state.Mesh.Managed {
+		t.Fatal("logout changed membership or retained session")
+	}
+	r.click("概览")
+	r.click("Hub 管理")
+	if r.s.busy || !r.v.HasText("管理当前网络") {
+		t.Fatal("automatic login after explicit logout")
+	}
+	r = open(idle)
+	if r.s.page != "overview" || r.s.hubSaved {
+		t.Fatal("restored after logout")
+	}
+	r.click("Hub 管理")
+	r.click("输入管理码")
+	r.click("仅本次")
+	r.click("Hub 管理码")
+	r.v.Type(h.AdminCode())
+	r.click("连接")
+	r.waitHub()
+	if r.s.hub == nil || r.s.hubSaved || open(idle).s.hubSaved {
+		t.Fatal("temporary session persisted")
+	}
+	r = open(st)
+	r.click("Hub 管理")
+	r.sent("device status")
+	if !r.s.deviceHub {
+		t.Fatal("saved admin membership not used")
+	}
+}
+
+func (r *nativeRig) waitHub() {
+	r.Helper()
+	for r.s.busy {
+		select {
+		case done := <-r.events:
+			done()
+			r.v.Frame()
+		case <-time.After(12 * time.Second):
+			r.Fatal("timeout waiting for Hub")
+		}
+	}
+	if r.s.modal != nil && r.s.modal.problem != "" {
+		r.Fatal(r.s.modal.problem)
 	}
 }

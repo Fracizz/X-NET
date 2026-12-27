@@ -239,6 +239,23 @@ def run(binary, base, cleanup):
     mode = "A-C relay only, A-B and B-C direct" if relay_mode else "no Hub or relay"
     print(f"PASS: {mode}, six concurrent ICMP/TCP/UDP directions with verified sources", flush=True)
 
+    # Simulate an OS that ignores echo in C's isolated network namespace.
+    target = VIP["c"]
+    fingerprint = peers("a")[target]["Fingerprint"]
+    cmd("a", binary, "check", target, "stale", denied=True)
+    cmd("a", binary, "check", SERVER, denied=True)
+    cmd("c", "sysctl", "-qw", "net.ipv4.icmp_echo_ignore_all=1")
+    try:
+        result = json.loads(cmd("a", binary, "check", target, fingerprint))
+        assert result["TunnelMS"] > 0 and not result["PingOK"] and not result.get("PingError"), result
+        cmd("a", binary, "ping", target, denied=True)
+        cmd("a", sys.executable, HELPER, "--probe", target, VIP["a"])
+    finally:
+        cmd("c", "sysctl", "-qw", "net.ipv4.icmp_echo_ignore_all=0")
+    result = json.loads(cmd("a", binary, "check", target))
+    assert result["TunnelMS"] > 0 and result["PingOK"], result
+    print("PASS: fresh tunnel reply and TCP/UDP with ICMP ignored, then both checks pass", flush=True)
+
     if os.getenv("XNET_TEST_AI") == "1":
         def ai(node, *args, **opts):
             return cmd(node, binary, "ai", *args, **opts)
@@ -272,6 +289,7 @@ def run(binary, base, cleanup):
         stop(relay_proc)
         ready("a", "c", "offline")
         ready("c", "a", "offline")
+        cmd("a", binary, "check", VIP["c"], denied=True)
         cmd("a", "ping", "-n", "-W", "1", "-c", "1", VIP["c"], denied=True)
         for node, other in (("a", "b"), ("c", "b")):
             ready(node, other, "direct")
@@ -295,10 +313,8 @@ def run(binary, base, cleanup):
     mesh("b", "share", VIP["a"], GRANT)
     ready("a", "b", check=lambda p: p["Offered"] == [GRANT])
     ready("c", "b")
-    unavailable("a", SERVER)
     assert not peers("c")[VIP["b"]].get("Offered")
     mesh("c", "accept", VIP["b"], GRANT, denied=True)
-    mesh("a", "accept", VIP["b"], GRANT)
     ready("a", "b", check=lambda p: p["Active"] == [GRANT])
     exchange("a", SERVER, "192.168.10.25")
     mesh("a", "share", VIP["c"], GRANT, denied=True)
@@ -320,7 +336,6 @@ def run(binary, base, cleanup):
 
     mesh("c", "share", VIP["a"], NAS_GRANT)
     ready("a", "c", check=lambda p: p["Offered"] == [NAS_GRANT])
-    mesh("a", "accept", VIP["c"], NAS_GRANT)
     all_online()
     both_grants()
     print("PASS: simultaneous B and C grants to A, concurrent access, no cross-grants", flush=True)
@@ -330,13 +345,20 @@ def run(binary, base, cleanup):
         env.update(XNET_NATIVE_SHOTS=os.environ["XNET_SCREENSHOTS"], XNET_NATIVE_MODE="mesh")
         subprocess.run(argv, env=env, input=cards["b"], text=True, check=True, timeout=60)
     mesh("a", "autostart", "on")
+    mesh("a", "drop", VIP["b"], GRANT)
+    ready("a", "b", check=lambda p: not p["Active"] and not p["Accepted"])
+    unavailable("a", SERVER)
     stop(daemons["a"])
     wait("A exit cleanup", lambda: routes("a") == baseline["a"])
     exchange("b", "c")
     daemon("a")
     all_online()
     assert json.loads(mesh("a", "card"))["Card"] == cards["a"], "identity changed"
+    ready("a", "b", check=lambda p: p["Offered"] == [GRANT] and not p["Accepted"] and not p["Active"])
+    unavailable("a", SERVER)
+    mesh("a", "accept", VIP["b"], GRANT)
     both_grants()
+    print("PASS: manual drop persisted through restart and accept restored access", flush=True)
     print("PASS: daemon restart restored identity, peers, both grants and auto-start", flush=True)
 
     stop(daemons["a"])

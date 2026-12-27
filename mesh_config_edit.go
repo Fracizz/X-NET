@@ -120,7 +120,7 @@ func (c *MeshConfig) edit(args []string) error {
 			if p.Address != peer.Address {
 				return errors.New("该公钥已绑定不同虚拟 IP，请先移除原设备")
 			}
-			peer.Shared, peer.Accepted = p.Shared, p.Accepted
+			peer.Shared, peer.Accepted, peer.Dropped = p.Shared, p.Accepted, p.Dropped
 			c.Peers[i] = peer
 			return nil
 		}
@@ -147,19 +147,29 @@ func (c *MeshConfig) edit(args []string) error {
 		if err != nil {
 			return errors.New("请输入规范的 IPv4 私网 CIDR")
 		}
-		list := &c.Peers[idx].Shared
-		if args[0] == "accept" || args[0] == "drop" {
-			list = &c.Peers[idx].Accepted
-		}
-		i := slices.Index(*list, prefix)
-		if args[0] == "accept" || args[0] == "share" {
-			if i < 0 {
-				*list = append(slices.Clone(*list), prefix)
-			}
-		} else if i >= 0 {
-			*list = slices.Delete(slices.Clone(*list), i, i+1)
+		peer := &c.Peers[idx]
+		switch args[0] {
+		case "share", "unshare":
+			peer.Shared = setMeshPrefix(peer.Shared, prefix, args[0] == "share")
+		case "accept", "drop":
+			peer.Accepted = setMeshPrefix(peer.Accepted, prefix, args[0] == "accept")
+			peer.Dropped = setMeshPrefix(peer.Dropped, prefix, args[0] == "drop")
 		}
 		return nil
 	}
 	return errors.New("组网配置指令或参数错误")
+}
+
+func setMeshPrefix(list []Prefix, prefix Prefix, on bool) []Prefix {
+	i := slices.Index(list, prefix)
+	if on && i < 0 {
+		return append(slices.Clone(list), prefix)
+	}
+	if !on && i >= 0 {
+		if len(list) == 1 {
+			return nil
+		}
+		return slices.Delete(slices.Clone(list), i, i+1)
+	}
+	return list
 }
