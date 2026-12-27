@@ -24,7 +24,7 @@ import (
 //go:embed SKILL.md
 var skill string
 
-const appVersion = "0.7.0-beta.2"
+const appVersion = "0.7.0-rc.1"
 
 const usage = "X-Net " + appVersion + `  |  Windows / Linux x64 • 多设备组网
   x-net                          Windows 桌面
