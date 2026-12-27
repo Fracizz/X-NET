@@ -198,7 +198,7 @@ func (s *desktopUI) dualPage(c *ui.Context) {
 	}
 	row(c, func() {
 		disclosure(c, "dual-details", "连接详情", "Hub 地址、虚拟网段", &s.showDetails)
-		s.btn(c, "manage-network", "管理网段", "quiet", func() { s.goPage("network") })
+		s.btn(c, "manage-network", "管理网段", "link", func() { s.goPage("network") })
 	})
 	if s.showDetails {
 		card(c, func() {
@@ -256,8 +256,8 @@ func (s *desktopUI) dualConnection(c *ui.Context) {
 				icon, color = iconWarn, t.Danger
 			}
 			heading, detail := dualHeadline(st)
-			tile(c, icon, 44, color)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Padding(0, 0, 0, 6).Children(func() {
+			hero(c, icon, color)
+			beside(c, func() {
 				ui.Text(c, heading).FontSize(19).FontWeight(650).MaxLines(1).Tooltip(heading)
 				muted(c, detail)
 			})
@@ -271,7 +271,7 @@ func (s *desktopUI) dualConnection(c *ui.Context) {
 			}
 			s.btn(c, "disconnect", "断开", "", s.dualLeave)
 		})
-		ui.Row(c).FillWidth().Padding(14, 16).Gap(16).Radius(10).Background(t.Background).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Padding(14, 16).Gap(16).Radius(10).Background(well).AlignItems(ui.Center).Children(func() {
 			s.dualNode(c, "local", st.Name, "本机", st.Address, st.VirtualReady)
 			ui.Box(c).Grow(1).MinWidth(40).Height(14).Draw(func(p *ui.Painter, r ui.Rect) {
 				color := t.Border.Mix(t.TextMuted, 0.35)
@@ -302,7 +302,7 @@ func (s *desktopUI) dualNode(c *ui.Context, key, name, role, address string, liv
 		ui.Column(c).Gap(3).MinWidth(0).Shrink(1).Children(func() {
 			ui.Row(c).Gap(8).MinWidth(0).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, name).FontWeight(600).MaxLines(1).MinWidth(0).Shrink(1).Tooltip(name)
-				ui.Text(c, role).FontSize(13).TextColor(c.Theme().TextMuted).Shrink(0)
+				tag(c, role, false)
 			})
 			if address != "" {
 				s.address(c, key+"-ip", address)

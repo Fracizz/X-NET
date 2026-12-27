@@ -248,6 +248,16 @@ func meshFixture() State {
 func TestNativeMeshActions(t *testing.T) {
 	r := newNativeRig(t, "mesh", meshFixture(), 860, 590)
 	nativeShot(t, r.v, "mesh-compact")
+	if !r.v.HasText("暂无流量") {
+		t.Fatal(r.v.Texts())
+	}
+	p := &r.s.state.Mesh.Peers[0]
+	p.LatencyMS, p.TxBps, p.TxBytes = 8, 2048, 1<<20
+	r.v.Frame()
+	if !r.v.HasText("延迟 8 ms") || !r.v.HasText("↑ 2.0 KiB/s") || !r.v.HasText("累计发送 1.0 MiB · 接收 0 B") {
+		t.Fatal(r.v.Texts())
+	}
+	nativeShot(t, r.v, "mesh-traffic")
 	r.click("公司电脑 的更多操作")
 	if menu := r.v.Menu(); !slices.Equal(menu, []string{"查看公钥指纹", "-", "移除设备"}) {
 		t.Fatal(menu)

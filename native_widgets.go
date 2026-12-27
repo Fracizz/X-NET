@@ -6,16 +6,27 @@ import (
 
 // Blue is the brand and marks what can be operated. Green is reserved for
 // what is connected or in effect, so a glance tells controls from status.
+var (
+	canvas  = ui.Hex("#f6f8fb") // behind the cards, as BackgroundColor in desktop_windows.go
+	sidebar = ui.Hex("#ebeff6")
+	well    = ui.Hex("#f4f6fa") // sunken parts of a card
+	hair    = ui.Hex("#e8ecf3") // separators within a card
+)
+
 func desktopTheme() *ui.Theme {
 	t := ui.LightTheme()
-	t.Background = ui.Hex("#f5f7fb")
+	// Dialogs and menus take Background, so it is white as the cards are.
+	// The window itself is painted with canvas.
+	t.Background = ui.Hex("#ffffff")
 	t.Surface = ui.Hex("#ffffff")
-	t.Text = ui.Hex("#14203a")
-	t.TextMuted = ui.Hex("#5a6782")
-	t.Border = ui.Hex("#dde3ee")
-	t.Accent = ui.Hex("#2456d3")
-	t.AccentHover = ui.Hex("#1d48b5")
-	t.AccentPressed = ui.Hex("#183c98")
+	t.SurfaceHover = ui.Hex("#f2f5fa")
+	t.SurfacePressed = ui.Hex("#e7ecf5")
+	t.Text = ui.Hex("#182033")
+	t.TextMuted = ui.Hex("#5e6a82")
+	t.Border = ui.Hex("#dfe4ed")
+	t.Accent = ui.Hex("#155fe6")
+	t.AccentHover = ui.Hex("#0f52cc")
+	t.AccentPressed = ui.Hex("#0b45af")
 	t.AccentText = ui.Hex("#ffffff")
 	t.Success = ui.Hex("#15834b")
 	t.Danger = ui.Hex("#c2362c")
@@ -26,8 +37,12 @@ func desktopTheme() *ui.Theme {
 }
 
 func card(c *ui.Context, draw func()) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Shrink(0).Padding(18).Gap(12).Background(t.Surface).Radius(12).Border(1, t.Border).Children(draw)
+	panel(c).Padding(18).Gap(12).Children(draw)
+}
+
+// panel is the white sheet of a card, for content that brings its own padding.
+func panel(c *ui.Context) ui.Element {
+	return ui.Column(c).FillWidth().Shrink(0).Background(c.Theme().Surface).Radius(14).Border(1, hair).Shadow(0, 1, 3, 0, ui.RGBA(24, 40, 80, 0.06))
 }
 
 // tile draws an icon on a tinted square.
@@ -36,10 +51,23 @@ func tile(c *ui.Context, icon *ui.SVG, size float32, color ui.Color) {
 		ui.Icon(c, icon).Size(size*0.54, size*0.54).TextColor(color)
 	})
 }
+
+// hero is the solid tile that leads a page's main card.
+func hero(c *ui.Context, icon *ui.SVG, color ui.Color) {
+	white := ui.Hex("#ffffff")
+	ui.Box(c).Size(46, 46).Radius(12).Shrink(0).LinearGradient(ui.LinearGradient{From: color.Mix(white, 0.16), To: color, Angle: 180}).Shadow(0, 2, 6, 0, color.Alpha(0.25)).Center().Children(func() {
+		ui.Icon(c, icon).Size(25, 25).TextColor(white)
+	})
+}
 func row(c *ui.Context, draw func()) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(draw)
 }
 func group(c *ui.Context, draw func()) { ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(draw) }
+
+// beside is a group that follows a tile or hero.
+func beside(c *ui.Context, draw func()) {
+	ui.Column(c).Grow(1).MinWidth(0).Gap(4).Padding(0, 6, 0, 6).Children(draw)
+}
 func spacer(c *ui.Context)             { ui.Spacer(c) }
 func title(c *ui.Context, text string) { ui.Text(c, text).FontSize(16).FontWeight(650) }
 func body(c *ui.Context, text string)  { ui.Text(c, text).FontSize(14) }
@@ -54,16 +82,35 @@ func badge(c *ui.Context, text string, good bool) {
 		ui.Text(c, text).SingleLine().FontSize(13).TextColor(color)
 	})
 }
+
+// tag names a role or kind next to a title.
+func tag(c *ui.Context, text string, strong bool) {
+	color := c.Theme().TextMuted
+	if strong {
+		color = c.Theme().Accent
+	}
+	ui.Text(c, text).SingleLine().Shrink(0).FontSize(12).FontWeight(550).TextColor(color).Background(color.Alpha(0.10)).Padding(2, 7).Radius(6)
+}
+
+// mono shows codes, keys and commands in a well.
+func mono(c *ui.Context, text string) ui.Element {
+	return ui.Text(c, text).Font("Cascadia Mono, Consolas, monospace").FontSize(12.5).Selectable().Padding(9, 12).Background(well).Radius(8)
+}
 func note(c *ui.Context, text string) {
 	if text == "" {
 		return
 	}
 	t := c.Theme()
-	ui.Column(c).FillWidth().Padding(11, 14).Radius(9).Background(t.Surface.Mix(t.Warning, 0.13)).Children(func() {
-		ui.Text(c, text).FontSize(13).Selectable()
+	ui.Row(c).FillWidth().Shrink(0).Padding(11, 14).Gap(10).Radius(10).Background(t.Surface.Mix(t.Warning, 0.11)).Children(func() {
+		ui.Icon(c, iconWarn).Size(17, 17).Shrink(0).TextColor(t.Warning)
+		ui.Text(c, text).FontSize(13).Selectable().Grow(1).MinWidth(0)
 	})
 }
-func line(c *ui.Context) { ui.Box(c).FillWidth().Height(1).Shrink(0).Background(c.Theme().Border) }
+func line(c *ui.Context) { ui.Box(c).FillWidth().Height(1).Shrink(0).Background(hair) }
+
+// btn draws a button. Kinds: "" bordered, "primary" and "destroy" filled,
+// "quiet" and "danger" text only. "link" is a quiet one that ends a row, its
+// text flush with the row's right edge.
 func (s *desktopUI) btn(c *ui.Context, key, label, kind string, fn func()) {
 	var b ui.Element
 	if kind == "primary" {
@@ -76,13 +123,24 @@ func (s *desktopUI) btn(c *ui.Context, key, label, kind string, fn func()) {
 		b.Padding(7, 8).FontSize(13)
 	}
 	switch kind {
-	case "quiet", "danger":
+	case "destroy":
+		color := c.Theme().Danger
+		if b.Hovered() {
+			color = color.Mix(ui.Hex("#000000"), 0.12)
+		}
+		b.BorderWidth(0).Background(color).TextColor(c.Theme().AccentText)
+	case "quiet", "link", "danger":
 		color := c.Theme().Accent
 		if kind == "danger" {
 			color = c.Theme().Danger
 		}
 		b.BorderWidth(0).TextColor(color).Padding(6, 8)
-		if !b.Hovered() {
+		if kind != "quiet" {
+			b.Margin(0, -8, 0, 0)
+		}
+		if b.Hovered() {
+			b.Background(color.Alpha(0.08))
+		} else {
 			b.Background(ui.Color{})
 		}
 	}
@@ -97,14 +155,28 @@ func (s *desktopUI) toggle(c *ui.Context, key, label string, on, disabled bool, 
 	}
 	item.Children(func() {
 		ui.Text(c, label).Grow(1)
-		previous := on
-		if ui.Switch(c.Key(key), &on).Label(label).Disabled(disabled || s.busy).Changed() && !disabled && !s.busy {
-			change(!previous)
-		}
+		s.flip(c, key, label, on, disabled, change)
+	})
+}
+func (s *desktopUI) flip(c *ui.Context, key, label string, on, disabled bool, change func(bool)) {
+	previous := on
+	if ui.Switch(c.Key(key), &on).Label(label).Shrink(0).Disabled(disabled || s.busy).Changed() && !disabled && !s.busy {
+		change(!previous)
+	}
+}
+
+// option is a setting with its explanation, the switch centered beside both.
+func (s *desktopUI) option(c *ui.Context, key, label, help string, on, disabled bool, change func(bool)) {
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(16).Children(func() {
+		group(c, func() {
+			ui.Text(c, label).FontWeight(550)
+			muted(c, help)
+		})
+		s.flip(c, key, label, on, disabled, change)
 	})
 }
 func (s *desktopUI) copy(c *ui.Context, key, label, value string) {
-	s.btn(c, key, label, "quiet", func() {
+	s.btn(c, key, label, "link", func() {
 		c.WriteClipboardThen(value, func(err error) {
 			if err != nil {
 				s.showError(err)

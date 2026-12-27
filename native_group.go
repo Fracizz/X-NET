@@ -30,15 +30,15 @@ func (s *desktopUI) joinGroup(value string) {
 func (s *desktopUI) groupJoinCard(c *ui.Context) {
 	card(c, func() {
 		row(c, func() {
-			tile(c, iconHub, 44, c.Theme().Accent)
-			group(c, func() {
+			hero(c, iconHub, c.Theme().Accent)
+			beside(c, func() {
 				ui.Text(c, "加入 Hub 网络").FontSize(18).FontWeight(650)
 				muted(c, "邀请码加入为成员，管理码加入为管理员。")
 			})
-			s.btn(c, "to-hub", "管理 Hub", "quiet", func() { s.goPage("hub") })
+			s.btn(c, "to-hub", "管理 Hub", "link", func() { s.goPage("hub") })
 		})
 		row(c, func() {
-			input := ui.TextInput(c.Key("group-input"), &s.groupInput).Label("组网邀请码或管理码").Placeholder("粘贴邀请码 xni1. 或管理码 xna1.").Password().Grow(1).MinWidth(0).Height(38).Disabled(s.busy)
+			input := ui.TextInput(c.Key("group-input"), &s.groupInput).Label("组网邀请码或管理码").Placeholder("粘贴邀请码 xni1. 或管理码 xna1.").Password().Grow(1).MinWidth(0).Height(36).Disabled(s.busy)
 			if input.Changed() || input.Submitted() {
 				if s.groupInput == "" {
 					s.groupError = ""
@@ -91,19 +91,19 @@ func (s *desktopUI) groupActions(c *ui.Context, m *MeshView) {
 func (s *desktopUI) groupLocal(c *ui.Context, m *MeshView) {
 	card(c, func() {
 		row(c, func() {
-			tile(c, iconPC, 38, c.Theme().Accent)
-			group(c, func() {
+			tile(c, iconPC, 40, c.Theme().Accent)
+			beside(c, func() {
 				row(c, func() {
 					ui.Text(c, m.Name).FontSize(16).FontWeight(650).SingleLine().Shrink(1).MinWidth(0).Tooltip(m.Name)
 					if m.Admin {
-						muted(c, "本机 · 管理员")
+						tag(c, "本机 · 管理员", true)
 					} else {
-						muted(c, "本机 · 成员")
+						tag(c, "本机 · 成员", false)
 					}
 				})
 				s.address(c, "group-ip", m.Address)
 			})
-			s.btn(c, "rename", "重命名", "quiet", func() {
+			s.btn(c, "rename", "重命名", "link", func() {
 				s.ask("重命名本机", "新名称会同步给网络成员，虚拟 IP 和网段授权保持不变。", "保存名称", false, []inputField{{Label: "设备名称", Value: m.Name, Placeholder: "输入 1 至 32 字的名称"}}, func(v []string) {
 					s.meshApply("已更新本机名称", "rename", v[0])
 				})

@@ -93,9 +93,21 @@ func TestNativeGroupMembers(t *testing.T) {
 	r.s.hub = &relay.Management{GroupEnabled: true, TimedEnrollment: true, GroupAdmin: true, LastSeen: map[string]int64{"10.89.0.1": 1800000000}, Host: "hub.example.com:16004", Overlay: "10.88.0.0/30", Members: []relay.Member{{Name: "家里主机", Address: netip.MustParseAddr("10.89.0.1")}}, Slots: [2]relay.SlotStatus{{Slot: "A", Address: "10.88.0.1"}, {Slot: "B", Address: "10.88.0.2"}}}
 	r.click("Hub 管理")
 	nativeShot(t, r.v, "group-admin")
+	r.s.hub.Members[0].Admin = true
+	r.v.Frame()
+	r.click("取消管理员")
+	r.idle()
+	r.click("撤销管理权限")
+	r.sent("hub " + r.s.hub.Members[0].DemoteAction())
 	if !r.v.HasText("最后在线") || !r.v.HasText("邀请设备") || !r.v.HasText("家里主机") {
 		t.Fatal(r.v.Texts())
 	}
+}
+
+func (b *recordingBackend) HubAction(_ context.Context, action string) (relay.Management, error) {
+	b.calls <- "hub " + action
+	m := relay.Management{Slots: [2]relay.SlotStatus{{Slot: "A"}, {Slot: "B"}}, GroupEnabled: true, TimedEnrollment: true, GroupAdmin: true, Members: []relay.Member{{Name: "家里主机", Address: netip.MustParseAddr("10.89.0.1")}}}
+	return m, nil
 }
 
 func (b *recordingBackend) HubDevice(ctx context.Context, action string) (relay.Management, error) {

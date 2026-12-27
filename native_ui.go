@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -200,22 +201,17 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 	open := true
 	ui.Modal(c.Key(s.serial), &open, func() {
 		ui.Text(c, m.heading).FontSize(19).Bold()
-		ui.Text(c, m.description).Width(450).TextColor(c.Theme().TextMuted).Selectable()
+		ui.Text(c, m.description).Width(450).LineHeight(1.5).TextColor(c.Theme().TextMuted).Selectable()
 		enter := false
 		for i := range m.fields {
 			f := &m.fields[i]
 			ui.Column(c).Gap(5).Children(func() {
 				body(c, f.Label)
 				if len(f.Choices) > 0 {
-					row(c, func() {
-						for _, value := range f.Choices {
-							kind := ""
-							if value == f.Value {
-								kind = "primary"
-							}
-							s.btn(c, "choice-"+value, value, kind, func() { f.Value = value })
-						}
-					})
+					chosen := slices.Index(f.Choices, f.Value)
+					if ui.Segmented(c.Key(fmt.Sprintf("%d/%d", s.serial, i)), &chosen, f.Choices...).FillEqually().Background(well).Label(f.Label).Disabled(s.busy).Changed() {
+						f.Value = f.Choices[chosen]
+					}
 					return
 				}
 				input := ui.TextInput(c.Key(fmt.Sprintf("%d/%d", s.serial, i)), &f.Value).Label(f.Label).Placeholder(f.Placeholder).FillWidth().Disabled(s.busy).Height(36)
@@ -252,7 +248,7 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 			}
 		}
 		if m.secret != "" {
-			ui.Text(c, m.secret).Width(450).MaxLines(5).Selectable().Padding(10).Background(c.Theme().Background).Radius(6).FontSize(12)
+			mono(c, m.secret).Width(450).MaxLines(5).Border(1, hair)
 		}
 		if m.problem != "" {
 			ui.Text(c, m.problem).Width(450).TextColor(c.Theme().Danger).Selectable()
@@ -293,7 +289,7 @@ func (s *desktopUI) drawModal(c *ui.Context) {
 				}
 				kind := "primary"
 				if m.danger {
-					kind = "danger"
+					kind = "destroy"
 				}
 				s.btn(c, "confirm", m.submit, kind, do)
 				if enter && !s.busy && !m.danger && s.modal == m {
@@ -318,6 +314,9 @@ var nativePages = []struct {
 	{"", "hub", "Hub 管理", iconHub},
 	{"", "settings", "设置", iconSettings},
 }
+
+const pageWidth = 1080
+
 var nativeTheme = desktopTheme()
 
 func (s *desktopUI) view(c *ui.Context) {
@@ -329,14 +328,16 @@ func (s *desktopUI) view(c *ui.Context) {
 	if s.compact {
 		pad, width = 20, 180
 	}
+	// On wide windows the page stays readable in the middle.
+	pad = max(pad, (w-width-pageWidth)/2)
 	heading := ""
 	m := s.state.Mesh
 	running := m != nil && m.Running
-	ui.Row(c).Fill().Background(t.Background).Children(func() {
-		ui.Column(c).Width(width).FillHeight().Shrink(0).Padding(20, 12, 14, 12).Gap(3).Background(t.Surface).Border(1, t.Border).BorderWidth(0, 1, 0, 0).Children(func() {
+	ui.Row(c).Fill().Background(canvas).Children(func() {
+		ui.Column(c).Width(width).FillHeight().Shrink(0).Padding(20, 12, 14, 12).Gap(2).Background(sidebar).Border(1, t.Border).BorderWidth(0, 1, 0, 0).Children(func() {
 			ui.Row(c).Padding(0, 8, 10, 8).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Image(c, appLogo).Size(32, 32)
-				ui.Text(c, "X-Net").Bold().FontSize(19)
+				ui.Image(c, appLogo).Size(34, 34)
+				ui.Text(c, "X-Net").Bold().FontSize(18)
 			})
 			for _, p := range nativePages {
 				if p.section != "" {
@@ -352,9 +353,9 @@ func (s *desktopUI) view(c *ui.Context) {
 				color := t.Text
 				if p.id == s.page {
 					color = t.Accent
-					b.Background(t.Accent.Alpha(0.09))
+					b.Background(t.Surface).Shadow(0, 1, 2, 0, ui.RGBA(24, 40, 80, 0.10))
 				} else if b.Hovered() {
-					b.Background(t.SurfaceHover)
+					b.Background(t.Text.Alpha(0.05))
 				}
 				b.Children(func() {
 					ui.Icon(c, p.icon).Size(18, 18).TextColor(color)
@@ -374,7 +375,7 @@ func (s *desktopUI) view(c *ui.Context) {
 			if running {
 				name, status, online = m.Name, m.Address, m.VirtualReady
 			}
-			ui.Column(c).FillWidth().Shrink(0).Gap(3).Margin(8, 0, 0, 0).Padding(12, 10, 0, 10).Border(1, t.Border).BorderWidth(1, 0, 0, 0).Children(func() {
+			ui.Column(c).FillWidth().Shrink(0).Gap(3).Margin(8, 0, 0, 0).Padding(12, 10, 0, 10).Border(1, t.Text.Alpha(0.09)).BorderWidth(1, 0, 0, 0).Children(func() {
 				ui.Text(c, name).SingleLine().FontSize(13).FontWeight(600)
 				badge(c, status, online)
 			})
@@ -409,6 +410,7 @@ func (s *desktopUI) view(c *ui.Context) {
 					}
 				})
 				if s.busy {
+					ui.Spinner(c).Size(16, 16)
 					muted(c, "处理中…")
 				}
 				if act != nil {
@@ -419,12 +421,13 @@ func (s *desktopUI) view(c *ui.Context) {
 		})
 	})
 	if left := time.Until(s.until); left > 0 && s.notice != "" && s.modal == nil {
-		color := t.Text
+		color, icon := t.Text, iconCheck
 		if s.failed {
-			color = t.Danger
+			color, icon = t.Danger, iconWarn
 		}
-		ui.Column(c).Absolute().Bottom(22).Right(26).MaxWidth(w-260).Background(color).Padding(12, 16).Radius(9).Children(func() {
-			ui.Text(c, s.notice).TextColor(t.Surface).Selectable()
+		ui.Row(c).Absolute().Bottom(22).Right(26).MaxWidth(w-260).Background(color).Padding(11, 16, 11, 13).Gap(9).Radius(11).Shadow(0, 6, 20, 0, ui.RGBA(24, 40, 80, 0.22)).Children(func() {
+			ui.Icon(c, icon).Size(18, 18).Shrink(0).TextColor(t.Surface)
+			ui.Text(c, s.notice).TextColor(t.Surface).Selectable().Shrink(1).MinWidth(0)
 		})
 		c.After(left)
 	}
@@ -444,6 +447,7 @@ func (s *desktopUI) aiActions(c *ui.Context) {
 	})
 }
 func (s *desktopUI) aiPage(c *ui.Context) {
+	t := c.Theme()
 	example := s.chosen
 	if example == "" {
 		for _, p := range s.peers {
@@ -464,15 +468,16 @@ func (s *desktopUI) aiPage(c *ui.Context) {
 			muted(c, "尚无已配对设备")
 		}
 		for _, p := range s.peers {
+			line(c)
 			row(c, func() {
-				ui.Text(c, p.Name).SingleLine().Grow(1).MinWidth(0)
+				ui.Text(c, p.Name).FontWeight(550).SingleLine().Grow(1).MinWidth(0)
 				muted(c, p.OS)
 				if aliasPattern.MatchString(p.Name) {
 					label := "用于示例"
 					if p.Name == example {
 						label = "已选为示例"
 					}
-					s.btn(c, "pick-"+p.Name, label, "quiet", func() { s.chosen = p.Name })
+					s.btn(c, "pick-"+p.Name, label, "link", func() { s.chosen = p.Name })
 				}
 			})
 		}
@@ -483,7 +488,8 @@ func (s *desktopUI) aiPage(c *ui.Context) {
 		snippet := func(label, cmd string) {
 			full := ".\\x-net.exe " + cmd
 			row(c, func() {
-				group(c, func() { muted(c, label); ui.Text(c, full).Selectable() })
+				ui.Text(c, label).FontSize(13).TextColor(t.TextMuted).Width(112).Shrink(0).MaxLines(2).Tooltip(label)
+				mono(c, full).Grow(1).MinWidth(0)
 				s.copy(c, "copy-"+cmd, "复制", full)
 			})
 		}

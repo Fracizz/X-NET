@@ -53,7 +53,7 @@ var (
 	iconWarn     = navIcon("M12 4l9 16H3ZM12 10v4.500M12 17.300h.1")
 	iconWait     = navIcon("M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18ZM12 7.500V12l3 2")
 	iconCopy     = navIcon("M9 9h11v11H9zM5 15H4V4h11v1")
-	iconMore     = navIcon("M5 12h.1M12 12h.1M19 12h.1")
+	iconMore     = navIcon("M5 11.5a.5.5 0 1 1 0 1 .5.5 0 1 1 0-1ZM12 11.5a.5.5 0 1 1 0 1 .5.5 0 1 1 0-1ZM19 11.5a.5.5 0 1 1 0 1 .5.5 0 1 1 0-1Z")
 	iconRight    = navIcon("M9 6l6 6-6 6")
 	iconDown     = navIcon("M6 9l6 6 6-6")
 )

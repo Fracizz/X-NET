@@ -15,8 +15,8 @@ func (s *desktopUI) meshJoinPage(c *ui.Context) {
 	m := s.state.Mesh
 	card(c, func() {
 		row(c, func() {
-			tile(c, iconMesh, 38, c.Theme().Accent)
-			group(c, func() {
+			tile(c, iconMesh, 40, c.Theme().Accent)
+			beside(c, func() {
 				title(c, "手动组网")
 				if m != nil && m.Address != "" {
 					muted(c, fmt.Sprintf("本机身份 %s，已添加 %d 台设备", m.Address, len(m.Peers)))
@@ -188,10 +188,10 @@ func (s *desktopUI) meshPage(c *ui.Context) {
 		s.groupLocal(c, m)
 	}
 	t := c.Theme()
-	ui.Column(c).FillWidth().Shrink(0).Background(t.Surface).Radius(12).Border(1, t.Border).Children(func() {
+	panel(c).Children(func() {
 		if len(m.Peers) == 0 {
 			ui.Column(c).FillWidth().Padding(34, 18).Gap(10).AlignItems(ui.Center).Children(func() {
-				tile(c, iconMesh, 44, t.Accent)
+				tile(c, iconMesh, 48, t.Accent)
 				if m.Managed {
 					title(c, "等待其他设备加入")
 					muted(c, "管理员可创建邀请，其他设备在「概览」粘贴邀请码即可加入。")
@@ -254,6 +254,9 @@ func meshLinks(m *MeshView) string {
 	return text + fmt.Sprintf("%d / %d 个中继在线", online, len(m.Relays))
 }
 
+// peerIndent aligns what follows a peer's first row with its name.
+const peerIndent = 40 + 8 + 6
+
 func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 	key := "peer-" + p.Address
 	t := c.Theme()
@@ -269,8 +272,8 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 	}
 	ui.Column(c.Key(key)).FillWidth().Padding(15, 18).Gap(8).Children(func() {
 		row(c, func() {
-			tile(c, iconPC, 38, color)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Padding(0, 0, 0, 4).Children(func() {
+			tile(c, iconPC, 40, color)
+			beside(c, func() {
 				row(c, func() {
 					ui.Text(c, p.Name).FontSize(15).FontWeight(650).SingleLine().MinWidth(0).Shrink(1).Tooltip(p.Name)
 					badge(c, status, p.Online)
@@ -299,13 +302,23 @@ func (s *desktopUI) meshPeer(c *ui.Context, p MeshPeerView) {
 		if p.Online {
 			latency := "延迟待测"
 			if p.LatencyMS > 0 {
-				latency = fmt.Sprintf("%d ms", p.LatencyMS)
+				latency = fmt.Sprintf("延迟 %d ms", p.LatencyMS)
 			}
-			muted(c, fmt.Sprintf("%s    ↑ %s/s    ↓ %s/s    累计发送 %s · 接收 %s", latency, hubBytes(p.TxBps), hubBytes(p.RxBps), hubBytes(p.TxBytes), hubBytes(p.RxBytes)))
+			stats := []string{latency}
+			if p.TxBytes+p.RxBytes == 0 {
+				stats = append(stats, "暂无流量")
+			} else {
+				stats = append(stats, "↑ "+hubBytes(p.TxBps)+"/s", "↓ "+hubBytes(p.RxBps)+"/s", "累计发送 "+hubBytes(p.TxBytes)+" · 接收 "+hubBytes(p.RxBytes))
+			}
+			ui.Row(c).Margin(0, 0, 0, peerIndent).Gap(16).Children(func() {
+				for _, text := range stats {
+					muted(c, text)
+				}
+			})
 		}
 		subnet := func(id, label string, prefix Prefix, status string, on, active bool, change func()) {
 			cidr := prefix.String()
-			ui.Row(c.Key(id)).Margin(0, 0, 0, 46).Padding(8, 12).Gap(10).Radius(8).Background(t.Background).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key(id)).Margin(0, 0, 0, peerIndent).Padding(8, 12).Gap(10).Radius(9).Background(well).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, cidr).FontWeight(550).Shrink(0)
 				color := t.TextMuted
 				if active {
@@ -371,7 +384,7 @@ func (s *desktopUI) meshEndpoints(c *ui.Context, m *MeshView) {
 			row(c, func() {
 				body(c, ep)
 				spacer(c)
-				s.btn(c, "mesh-ep-"+ep, "移除", "quiet", func() {
+				s.btn(c, "mesh-ep-"+ep, "移除", "link", func() {
 					s.confirmMesh("移除地址", ep+" 将从设备卡中移除，请重新分发设备卡。", true, "endpoint", "remove", ep)
 				})
 			})
@@ -402,7 +415,7 @@ func (s *desktopUI) meshRelays(c *ui.Context, m *MeshView) {
 				} else {
 					badge(c, "未连接", false)
 				}
-				s.btn(c, "mesh-relay-"+relay.Host, "移除", "quiet", func() {
+				s.btn(c, "mesh-relay-"+relay.Host, "移除", "link", func() {
 					s.confirmMesh("移除中继", "移除 "+relay.Host+" 后，仅通过这个中继连接的设备可能离线。", true, "relay", "remove", relay.Host)
 				})
 			})

@@ -97,7 +97,7 @@ func desktop(p *profile) error {
 		hidden := tray != nil && prefs.Tray && prefs.Problem == "" && mygo.App.WasOpenedAtLogin()
 		w = mygo.NewWindow(mygo.WindowOptions{
 			Title: "X-Net", Content: ui.View(view.view), Width: 1120, Height: 740, MinWidth: 860, MinHeight: 590,
-			BackgroundColor: "#f5f7fb", Hidden: hidden,
+			BackgroundColor: "#f6f8fb", Hidden: hidden,
 		})
 		view.post = func(fn func()) {
 			w.Update(func() {

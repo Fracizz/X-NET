@@ -33,9 +33,12 @@ func (s *desktopUI) managePage(c *ui.Context) {
 	m := s.hub
 	if m == nil {
 		card(c, func() {
-			title(c, "管理自建 Hub")
-			body(c, "查看成员、管理邀请，或使用管理码连接其他 Hub。")
 			row(c, func() {
+				hero(c, iconHub, c.Theme().Accent)
+				beside(c, func() {
+					ui.Text(c, "管理自建 Hub").FontSize(18).FontWeight(650)
+					muted(c, "查看成员、管理邀请，或使用管理码连接其他 Hub。")
+				})
 				if v := s.state.Mesh; v != nil && v.Managed {
 					if v.Admin {
 						s.btn(c, "device-hub", "管理当前网络", "primary", func() { s.runHub("status", "", true) })
@@ -91,21 +94,32 @@ func (s *desktopUI) managePage(c *ui.Context) {
 			for _, v := range m.Members {
 				line(c)
 				row(c, func() {
-					ui.Text(c, v.Name).SingleLine().Grow(1).MinWidth(0).Tooltip(v.Name)
-					body(c, v.Address.String())
+					tile(c, iconPC, 36, c.Theme().Accent)
+					beside(c, func() {
+						row(c, func() {
+							ui.Text(c, v.Name).FontWeight(600).SingleLine().Shrink(1).MinWidth(0).Tooltip(v.Name)
+							if v.Admin {
+								tag(c, "管理员", true)
+							} else {
+								tag(c, "成员", false)
+							}
+						})
+						detail := v.Address.String()
+						if m.GroupAdmin {
+							seen := "暂无记录"
+							if t := m.LastSeen[v.Address.String()]; t > 0 {
+								seen = time.Unix(t, 0).Local().Format("2006-01-02 15:04:05")
+							}
+							detail += "  ·  最后在线 " + seen
+						}
+						muted(c, detail)
+					})
 					if v.Admin {
-						s.btn(c, v.DemoteAction(), "管理员", "quiet", func() {
+						s.btn(c, v.DemoteAction(), "取消管理员", "quiet", func() {
 							s.ask("撤销管理权限？", v.Name+" · "+v.Address.String()+"\n保留成员身份。持有管理码仍可重新取得权限，必要时请重置管理码。", "撤销管理权限", true, nil, func([]string) { s.hubCommand(v.DemoteAction(), "") })
 						})
-					} else {
-						muted(c, "成员")
 					}
 					if m.GroupAdmin {
-						seen := "暂无记录"
-						if t := m.LastSeen[v.Address.String()]; t > 0 {
-							seen = time.Unix(t, 0).Local().Format("2006-01-02 15:04:05")
-						}
-						muted(c, "最后在线 "+seen)
 						s.btn(c, v.RemoveAction(), "移除", "danger", func() {
 							s.ask("移除设备？", v.Name+" · "+v.Address.String()+"\n指纹 "+meshFingerprint(v.Key)+"\n将撤销设备身份并释放地址。其他成员同步后断开与它的连接。持有管理码仍可加入，必要时请先重置管理码。", "移除设备", true, nil, func([]string) { s.hubCommand(v.RemoveAction(), "") })
 						})
@@ -275,22 +289,17 @@ func (s *desktopUI) preferenceCards(c *ui.Context) {
 	card(c, func() {
 		title(c, "连接与启动")
 		setting := func(key, label, help string, value *bool, locked bool) {
-			ui.Column(c.Key(key)).FillWidth().Gap(4).Children(func() {
-				s.toggle(c, key, label, *value, locked, func(next bool) {
-					*value = next
-					p.RememberRoutes = p.Remember && p.RememberRoutes
-					s.savePreferences(p)
-				})
-				muted(c, help)
+			line(c)
+			s.option(c, key, label, help, *value, locked, func(next bool) {
+				*value = next
+				p.RememberRoutes = p.Remember && p.RememberRoutes
+				s.savePreferences(p)
 			})
 		}
 		locked := s.service.Installed
 		setting("remember", "记住网络并自动加入", "仅为当前 Windows 用户加密保存双端网络的设备名称和邀请码。", &p.Remember, locked)
-		line(c)
 		setting("remember-routes", "记住网段授权", "保存双端网络的共享、接入与映射，重启后自动恢复这些授权。", &p.RememberRoutes, locked || !p.Remember)
-		line(c)
 		setting("auto-start", "登录 Windows 后启动", "以当前用户权限启动桌面端。创建虚拟网卡仍需管理员权限。", &p.AutoStart, false)
-		line(c)
 		setting("tray", "关闭窗口时最小化到托盘", "保持组网连接。要结束程序，请从系统托盘选择退出。", &p.Tray, false)
 	})
 	s.serviceCard(c)
@@ -302,14 +311,18 @@ func (s *desktopUI) aboutCard(c *ui.Context) {
 	const project = "https://github.com/Fracizz/X-NET"
 	card(c, func() {
 		row(c, func() {
-			title(c, "关于 X-Net")
-			spacer(c)
+			ui.Image(c, appLogo).Size(46, 46)
+			beside(c, func() {
+				row(c, func() {
+					title(c, "关于 X-Net")
+					tag(c, "桌面版 "+appVersion, false)
+				})
+				muted(c, "把异地设备连成虚拟局域网，按设备授权访问共享网段。")
+			})
 			s.copy(c, "copy-version", "复制版本信息", "X-Net "+appVersion)
 		})
-		muted(c, "把异地设备连成虚拟局域网，按设备授权访问共享网段。")
-		body(c, "桌面版 "+appVersion)
 		line(c)
-		row(c, func() {
+		ui.Row(c).Margin(0, 0, 0, -8).Gap(8).Children(func() {
 			link := func(key, label, path string) {
 				s.btn(c, key, label, "quiet", func() {
 					c.OpenURLThen(project+path, func(err error) {
