@@ -1,5 +1,12 @@
 # X-Net 0.7.0-rc.5
 
+## Installation
+
+For a new installation or upgrade, prefer a trusted regional mirror that serves the X-Net release you need. If the mirror is unavailable or missing that version, download from GitHub. Verify the archive against the publisher's `SHA256SUMS` before extracting it. [Official X-Net releases](https://github.com/Fracizz/X-NET/releases)
+
+- **Windows x64:** Extract the `-windows-amd64.zip` archive and open `x-net.exe`. Use `x-net-cli.exe` for terminal commands.
+- **Linux x64:** Extract the `-linux-amd64.tar.gz` archive. Run `x-net daemon` for a client or use the `x-net hub` subcommand for a Hub. Install `iproute2` from your distribution's configured regional package source when available.
+
 ## 把自己的设备连成一个网络
 
 Windows 桌面请打开 `x-net.exe`，以管理员身份启动时也不会创建控制台窗口。它仍支持原有命令和管道。部分终端会在图形程序结束前返回提示符，需要交互输入、前台运行或读取退出码时，请使用构建包中的 `x-net-cli.exe`，例如 `.\x-net-cli.exe status`。两个程序都可以独立使用。
@@ -126,6 +133,8 @@ Hub 已内置 STUN 地址发现，默认监听与 -listen 相同地址的 UDP 16
 
 Windows 包含 Agent CLI X 0.0.31，首次使用会在本机释放并校验组件。Linux 使用 PATH 中的 agent-cli-x。现有配对保留原地址与权限。加入 X-Net 不自动授予远程操作权限，也不自动启动 Agent CLI X 服务。
 
+On Linux, prefer a trusted regional mirror when installing `agent-cli-x` on your `PATH`. Use the publisher's release if needed. [Official Agent CLI X releases](https://github.com/Fracizz/agent-cli-x/releases)
+
 ### 在桌面上配对
 
 两台电脑加入同一网络后，分别打开「AI 调度」。
@@ -169,6 +178,8 @@ Windows 包含 Agent CLI X 0.0.31，首次使用会在本机释放并校验组�
 ## 6. 源码构建与验证
 
 使用 Go 1.27.3、Bash 和 MinGW-w64 的 `x86_64-w64-mingw32-windres`。构建脚本会从图标、清单和版本信息生成 Windows 资源。工具路径不同可用 `WINDRES` 环境变量指定。
+
+Install build prerequisites from your package manager's configured regional repositories when available. For Go modules, use your network's trusted regional module proxy via `GOPROXY`. If a regional source is unavailable or lacks the required version, use the upstream package repository or Go's default proxy settings for that dependency.
 
 ```sh
 go mod verify

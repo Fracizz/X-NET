@@ -4,6 +4,8 @@
 
 ## 安装与使用
 
+Get the Windows package using the [installation guide](README.md#installation).
+
 1. 以管理员身份运行 X-Net 并加入 Hub 网络，确认设备在线。
 2. 在「设置 → Windows 开机服务」点击「安装服务」并确认。服务接管本机身份、虚拟 IP 和网段授权，桌面端不再保留副本。
 3. 之后照常在「设备」中添加设备、共享网段、改名或退出网络，操作会转交给服务。日常使用不再需要以管理员身份启动 X-Net。
@@ -23,6 +25,8 @@
 请使用安装服务的管理员账户卸载。若该账户不可用，先由其他管理员设备移除这台设备。停止服务或关闭电脑不会撤销下次开机的连接。
 
 ## 升级
+
+Get the new Windows package using the [installation guide](README.md#installation).
 
 更新 `x-net.exe` 后，以管理员身份运行它，在「设置 → Windows 开机服务」点「升级服务」，或运行 `.\x-net.exe service upgrade`。版本不一致时「设备」页会提示。
 

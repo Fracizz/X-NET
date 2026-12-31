@@ -6,6 +6,8 @@
 
 ### 启动和升级
 
+Get the Hub and client packages using the [installation guide](README.md#installation).
+
 升级 Hub 与客户端，沿用原身份文件和端口。在服务器私有终端用真实地址和路径运行以下命令，依次备份身份文件、读取管理码、启动服务。已有新版服务时仅需读取管理码。请放行 TCP 16004 和 UDP 16005。
 
 ```sh
