@@ -174,7 +174,7 @@ func (p *MeshPeer) mapRoute(remote Prefix, local string) error {
 	if local != "off" {
 		alias, err := netip.ParsePrefix(local)
 		if err != nil {
-			return errors.New("请提供映射网段，例如 10.201.252.0/24")
+			return errors.New("请提供映射网段，例如 10.201.40.0/24")
 		}
 		mapped = append(mapped, Mapping{remote, alias})
 	}

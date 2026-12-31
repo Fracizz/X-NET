@@ -1,5 +1,5 @@
 """Home-to-office acceptance. The office PC sits on a 10.x network and can reach
-192.168.252.0/24 through its own router. The home PC must reach it via the mesh.
+192.168.40.0/24 through its own router. The home PC must reach it via the mesh.
 
 Run python3 tests/office.py ./dist/x-net as root. By default a private relay is
 started on loopback. Set XNET_RELAY_TEST_FILE to a 0600 file holding one relay
@@ -27,7 +27,7 @@ sys.dont_write_bytecode = True
 from netns import SCRIPT as HELPER, stop
 
 HOME, OFFICE = "10.89.0.1", "10.89.0.2"
-SERVER, LAN = "192.168.252.17", "192.168.252.0/24"
+SERVER, LAN = "192.168.40.17", "192.168.40.0/24"
 SPLIT = ("0.0.0.0/1", "128.0.0.0/1")
 
 # home address, extra home routes, office address, office routes to the server
@@ -145,9 +145,9 @@ def scenario(name, binary, base, code, relay, uplink):
         for route in home_routes:
             cmd("home", "ip", "route", "add", route, "dev", "up0")
         link("router", "office", "office0", "10.1.2.1/" + office_ip.split("/")[1], office_ip)
-        link("router", "server", "lan0", "192.168.252.1/24", SERVER + "/24")
+        link("router", "server", "lan0", "192.168.40.1/24", SERVER + "/24")
         cmd("router", "sysctl", "-qw", "net.ipv4.ip_forward=1")
-        cmd("server", "ip", "route", "add", "default", "via", "192.168.252.1")
+        cmd("server", "ip", "route", "add", "default", "via", "192.168.40.1")
         for route in office_routes:
             cmd("office", "ip", "route", "add", route, "via", "10.1.2.1")
         ready(spawn(*argv("server", sys.executable, HELPER, "--echo", SERVER)))
@@ -180,7 +180,7 @@ def scenario(name, binary, base, code, relay, uplink):
         cmd("home", "ping", "-n", "-c", "1", "-W", "4", SERVER)
         cmd("home", sys.executable, HELPER, "--probe", SERVER, source)
         # Traffic outside the grant keeps using the original network.
-        for other in ("192.168.251.9", "10.3.4.5"):
+        for other in ("192.168.39.9", "10.3.4.5"):
             r = subprocess.run(argv("home", "ip", "route", "get", other)[0], capture_output=True, text=True)
             assert "X-Net" not in r.stdout, other
         return f"online {online:.1f}s, route {active:.1f}s, total {time.monotonic() - started:.0f}s"

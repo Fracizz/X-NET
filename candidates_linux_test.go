@@ -23,10 +23,10 @@ func TestCandidateNetlink(t *testing.T) {
 			buf = binary.NativeEndian.AppendUint16(buf, kind)
 			buf = append(buf, data...)
 		}
-		addAttr(unix.RTA_DST, []byte{192, 168, 252, 0})
+		addAttr(unix.RTA_DST, []byte{192, 168, 40, 0})
 		addAttr(unix.RTA_OIF, binary.NativeEndian.AppendUint32(nil, index))
 		addAttr(unix.RTA_TABLE, binary.NativeEndian.AppendUint32(nil, table))
-		addAttr(unix.RTA_GATEWAY, []byte{192, 168, 10, 1})
+		addAttr(unix.RTA_GATEWAY, []byte{192, 168, 30, 1})
 		s.addLinuxRoute(syscall.NetlinkMessage{Header: syscall.NlMsghdr{Type: unix.RTM_NEWROUTE}, Data: buf}, interfaces)
 	}
 	add(unix.RTN_BLACKHOLE, unix.RT_TABLE_MAIN, 4)
@@ -37,7 +37,7 @@ func TestCandidateNetlink(t *testing.T) {
 		t.Fatal("invalid route included")
 	}
 	add(unix.RTN_UNICAST, unix.RT_TABLE_MAIN, 4)
-	if got := s.list(); len(got) != 1 || got[0] != (Candidate{netip.MustParsePrefix("192.168.252.0/24"), "eth0", "192.168.10.1"}) {
+	if got := s.list(); len(got) != 1 || got[0] != (Candidate{netip.MustParsePrefix("192.168.40.0/24"), "eth0", "192.168.30.1"}) {
 		t.Fatalf("route not decoded: %+v", got)
 	}
 }

@@ -17,7 +17,7 @@ func TestRoutes(t *testing.T) {
 	p, ip := netip.MustParsePrefix, netip.MustParseAddr
 	local := ip("10.89.0.1")
 	existing := []netip.Prefix{p("0.0.0.0/0"), p("192.168.1.0/24")}
-	for _, routes := range [][]netip.Prefix{{overlay}, {overlay, p("10.1.0.0/16"), p("172.16.0.0/12"), p("192.168.252.0/24")}} {
+	for _, routes := range [][]netip.Prefix{{overlay}, {overlay, p("10.1.0.0/16"), p("172.16.0.0/12"), p("192.168.40.0/24")}} {
 		if err := validate(local, routes, existing); err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ func TestRoutes(t *testing.T) {
 // must still join the mesh and reach a narrower remote LAN.
 func TestWideRoutes(t *testing.T) {
 	p := netip.MustParsePrefix
-	lan := p("192.168.252.0/24")
+	lan := p("192.168.40.0/24")
 	check := func(existing ...string) error {
 		var table []netip.Prefix
 		for _, s := range existing {
@@ -65,7 +65,7 @@ func TestWideRoutes(t *testing.T) {
 		}
 	}
 	// A real LAN, a narrower route, or a gateway inside the grant.
-	for _, current := range []string{"192.168.248.0/21", "192.168.252.0/24", "192.168.252.128/25", "192.168.252.1/32"} {
+	for _, current := range []string{"192.168.40.0/21", "192.168.40.0/24", "192.168.40.128/25", "192.168.40.1/32"} {
 		var optional MeshConflicts
 		if err := check(current); !errors.As(err, &optional) || len(optional) != 1 || optional[0] != lan {
 			t.Fatalf("LAN conflict with %v: %v", current, err)

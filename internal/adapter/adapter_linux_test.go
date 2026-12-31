@@ -83,7 +83,7 @@ func TestLinuxTunnel(t *testing.T) {
 	}
 
 	packets := make(chan []byte, 4)
-	routes := []netip.Prefix{overlay, netip.MustParsePrefix("192.168.252.0/24")}
+	routes := []netip.Prefix{overlay, netip.MustParsePrefix("192.168.40.0/24")}
 	a, err := OpenMesh(local, routes, func(packet []byte) { packets <- bytes.Clone(packet) })
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestLinuxTunnel(t *testing.T) {
 		existing.Close()
 		t.Fatal("reopened existing TUN")
 	}
-	for _, remote := range []string{"10.89.0.2", "192.168.252.125"} {
+	for _, remote := range []string{"10.89.0.2", "192.168.40.125"} {
 		result := run("-4", "route", "get", remote)
 		if !strings.Contains(result, "dev "+name) || !strings.Contains(result, "src "+local.String()) {
 			t.Fatal(result)

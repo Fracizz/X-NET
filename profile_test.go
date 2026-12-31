@@ -52,7 +52,7 @@ func TestProfile(t *testing.T) {
 func TestRetiredTwoDeviceProfile(t *testing.T) {
 	r := newJoinRig(t)
 	dir := t.TempDir()
-	old := []byte(`{"Remember":true,"Tray":false,"RememberRoutes":true,"Name":"home","Code":"xn1.secret","Shared":["192.168.23.0/24"],"Accepted":null,"Mappings":[{"Remote":"192.168.252.0/24","Local":"10.201.252.0/24"}]}`)
+	old := []byte(`{"Remember":true,"Tray":false,"RememberRoutes":true,"Name":"home","Code":"xn1.secret","Shared":["192.168.23.0/24"],"Accepted":null,"Mappings":[{"Remote":"192.168.40.0/24","Local":"10.201.40.0/24"}]}`)
 	sealed, _ := fakeProtection(old)
 	p := readProfile(dir, fakeProtection, fakeProtection)
 	if err := os.WriteFile(p.file, sealed, 0600); err != nil {

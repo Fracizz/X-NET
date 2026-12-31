@@ -24,9 +24,9 @@ sys.dont_write_bytecode = True
 from netns import SCRIPT as HELPER, stop
 
 VIP = {"a": "10.89.0.1", "b": "10.89.0.2", "c": "10.89.0.3"}
-SERVER = "192.168.252.17"
+SERVER = "192.168.40.17"
 GRANT = SERVER + "/32"
-NAS = "192.168.23.42"
+NAS = "192.168.50.42"
 NAS_GRANT = NAS + "/32"
 RELAY = "198.18.0.1"
 
@@ -172,7 +172,7 @@ def run(binary, base, cleanup):
         ip(node, "link", "set", "lo", "up")
 
     # No bridges, default routes or shared underlay on the three clients.
-    pair("c", "nas", "192.168.23.1", NAS)
+    pair("c", "nas", "192.168.50.1", NAS)
     pair("a", "b", "172.20.1.1", "172.20.1.2")
     pair("b", "c", "172.20.2.2", "172.20.2.3")
     if relay_mode:
@@ -194,15 +194,15 @@ def run(binary, base, cleanup):
     else:
         pair("a", "c", "172.20.3.1", "172.20.3.3")
 
-    pair("b", "router", "192.168.10.25", "192.168.10.1")
-    pair("router", "server", "192.168.252.1", SERVER)
+    pair("b", "router", "192.168.30.25", "192.168.30.1")
+    pair("router", "server", "192.168.40.1", SERVER)
     cmd("router", "sysctl", "-qw", "net.ipv4.ip_forward=1")
-    ip("b", "route", "add", "192.168.252.0/24", "via", "192.168.10.1")
-    ip("server", "route", "add", "default", "via", "192.168.252.1")
+    ip("b", "route", "add", "192.168.40.0/24", "via", "192.168.30.1")
+    ip("server", "route", "add", "default", "via", "192.168.40.1")
     service("server", sys.executable, HELPER, "--echo", SERVER, ready=True)
-    cmd("b", sys.executable, HELPER, "--probe", SERVER, "192.168.10.25")
+    cmd("b", sys.executable, HELPER, "--probe", SERVER, "192.168.30.25")
     service("nas", sys.executable, HELPER, "--echo", NAS, ready=True)
-    cmd("c", sys.executable, HELPER, "--probe", NAS, "192.168.23.1")
+    cmd("c", sys.executable, HELPER, "--probe", NAS, "192.168.50.1")
     baseline = {n: routes(n) for n in VIP}
     unavailable("a", SERVER)
     unavailable("c", SERVER)
@@ -316,9 +316,9 @@ def run(binary, base, cleanup):
     assert not peers("c")[VIP["b"]].get("Offered")
     mesh("c", "accept", VIP["b"], GRANT, denied=True)
     ready("a", "b", check=lambda p: p["Active"] == [GRANT])
-    exchange("a", SERVER, "192.168.10.25")
+    exchange("a", SERVER, "192.168.30.25")
     mesh("a", "share", VIP["c"], GRANT, denied=True)
-    unavailable("a", "192.168.252.18")
+    unavailable("a", "192.168.40.18")
     unavailable("c", SERVER)
     print("PASS: only A reaches office server through B; C denied; adjacent IP excluded", flush=True)
 
@@ -329,8 +329,8 @@ def run(binary, base, cleanup):
         unavailable("b", NAS)
         unavailable("c", SERVER)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            office = pool.submit(exchange, "a", SERVER, "192.168.10.25")
-            storage = pool.submit(exchange, "a", NAS, "192.168.23.1")
+            office = pool.submit(exchange, "a", SERVER, "192.168.30.25")
+            storage = pool.submit(exchange, "a", NAS, "192.168.50.1")
             office.result()
             storage.result()
 
@@ -370,7 +370,7 @@ def run(binary, base, cleanup):
     wait("conflict warning", lambda: GRANT in status("a")["Problem"])
     assert not peers("a")[VIP["b"]]["Active"]
     assert "dev lo" in ip("a", "route", "get", SERVER)
-    exchange("a", NAS, "192.168.23.1")
+    exchange("a", NAS, "192.168.50.1")
     exchange("a", "b")
     stop(daemons["a"])
     ip("a", "route", "del", GRANT, "dev", "lo")
@@ -383,7 +383,7 @@ def run(binary, base, cleanup):
     ready("a", "b", check=lambda p: not p["Active"] and not p["Offered"])
     unavailable("a", SERVER)
     ready("a", "c", check=lambda p: p["Active"] == [NAS_GRANT])
-    exchange("a", NAS, "192.168.23.1")
+    exchange("a", NAS, "192.168.50.1")
     mesh("a", "drop", VIP["b"], GRANT)
     assert not peers("a")[VIP["b"]].get("Accepted")
     mesh("a", "remove", VIP["c"])

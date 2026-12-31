@@ -100,7 +100,7 @@ func translate(packet []byte, mappings []Mapping, inbound bool) []byte {
 }
 
 // freeRange proposes an unused private range as large as remote. It keeps the
-// last octets, so 192.168.252.17 becomes 10.201.252.17.
+// last octets, so 192.168.40.17 becomes 10.201.40.17.
 func freeRange(remote Prefix, busy []Prefix) (Prefix, bool) {
 	a := remote.Addr().As4()
 	for i := 0; i < 273; i++ {

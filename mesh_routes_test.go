@@ -8,13 +8,13 @@ import (
 )
 
 func TestMeshAutomaticRouteSelection(t *testing.T) {
-	lan := netip.MustParsePrefix("192.168.252.0/24")
-	host := netip.MustParsePrefix("192.168.252.17/32")
-	local := netip.MustParsePrefix("192.168.23.0/24")
+	lan := netip.MustParsePrefix("192.168.40.0/24")
+	host := netip.MustParsePrefix("192.168.40.17/32")
+	local := netip.MustParsePrefix("192.168.50.0/24")
 	relay := netip.MustParsePrefix("192.168.5.0/24")
-	direct := netip.MustParsePrefix("192.168.10.0/24")
+	direct := netip.MustParsePrefix("192.168.30.0/24")
 	other := netip.MustParsePrefix("172.16.2.0/24")
-	c := MeshConfig{Endpoints: []string{"192.168.10.25:16007"}, Relays: []string{testRelayCode("192.168.5.6:16009")}}
+	c := MeshConfig{Endpoints: []string{"192.168.30.25:16007"}, Relays: []string{testRelayCode("192.168.5.6:16009")}}
 	transports, err := c.transportAddrs()
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestMeshAutomaticRouteSelection(t *testing.T) {
 }
 
 func TestMeshDropSurvivesOfferRefresh(t *testing.T) {
-	r := netip.MustParsePrefix("192.168.252.0/24")
+	r := netip.MustParsePrefix("192.168.40.0/24")
 	c := testMeshConfig(t, 1)
 	card := testMeshCard(t, testMeshConfig(t, 2))
 	if err := c.edit([]string{"add", card}); err != nil {

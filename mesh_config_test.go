@@ -101,11 +101,11 @@ func TestMeshConfigEdits(t *testing.T) {
 		}
 		edit("endpoint", "remove", s)
 	}
-	for _, s := range []string{"0.0.0.0:16007", "127.0.0.1:1", "224.0.0.1:5", "[::1]:6", "10.89.0.7:99", "127.1", "192.168.10.1:0"} {
+	for _, s := range []string{"0.0.0.0:16007", "127.0.0.1:1", "224.0.0.1:5", "[::1]:6", "10.89.0.7:99", "127.1", "192.168.30.1:0"} {
 		reject("endpoint", "add", s)
 	}
-	edit("endpoint", "add", "192.168.10.25:16007")
-	edit("endpoint", "add", "192.168.10.25:16007")
+	edit("endpoint", "add", "192.168.30.25:16007")
+	edit("endpoint", "add", "192.168.30.25:16007")
 	edit("endpoint", "add", "198.18.1.25:16008")
 	if len(c.Endpoints) != 2 {
 		t.Fatal("endpoint deduplication")
@@ -142,7 +142,7 @@ func TestMeshConfigEdits(t *testing.T) {
 	reject("add", card)
 	reject("add", "xnp1.invalid")
 	b, d := testMeshConfig(t, 2), testMeshConfig(t, 3)
-	b.Endpoints = []string{"192.168.252.2:16007"}
+	b.Endpoints = []string{"192.168.40.2:16007"}
 	edit("add", testMeshCard(t, b))
 	edit("add", testMeshCard(t, d))
 	reject("add", testMeshCard(t, testMeshConfig(t, 2)))
@@ -152,18 +152,18 @@ func TestMeshConfigEdits(t *testing.T) {
 	const (
 		B      = "10.89.0.2"
 		D      = "10.89.0.3"
-		remote = "192.168.252.0/24"
-		local  = "192.168.10.0/24"
+		remote = "192.168.40.0/24"
+		local  = "192.168.30.0/24"
 	)
 	reject("accept", B, local)
 	reject("accept", B, "192.168.5.0/24")
 	reject("accept", B, "10.89.0.2/32")
 	reject("share", B, "0.0.0.0/0")
-	reject("share", B, "192.168.10.25/24")
+	reject("share", B, "192.168.30.25/24")
 	edit("share", B, local)
 	edit("share", D, local)
 	edit("accept", B, remote)
-	reject("accept", D, "192.168.252.17/32")
+	reject("accept", D, "192.168.40.17/32")
 	reject("share", D, remote)
 	b.Endpoints = []string{"198.18.2.2:16008"}
 	b.Name = "renamed"

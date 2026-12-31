@@ -233,7 +233,7 @@ func TestLiveNative(t *testing.T) {
 			t.Fatal("conflict not shown", v.Texts())
 		}
 		click("换个网段访问")
-		if s.modal == nil || s.modal.fields[0].Value != "10.201.252.0/24" {
+		if s.modal == nil || s.modal.fields[0].Value != "10.201.40.0/24" {
 			t.Fatal("wrong mapping suggestion")
 		}
 		nativeShot(t, v, "live-map")
@@ -244,11 +244,11 @@ func TestLiveNative(t *testing.T) {
 			s.install(s.read())
 			v.Frame()
 		}
-		if !v.HasText("访问 10.201.252.0/24") {
+		if !v.HasText("访问 10.201.40.0/24") {
 			t.Fatal("mapping not active", v.Texts())
 		}
 		click("验证服务")
-		s.modal.fields[0].Value = "10.201.252.17"
+		s.modal.fields[0].Value = "10.201.40.17"
 		s.modal.fields[1].Value = "37221"
 		v.Frame()
 		click("验证连接")

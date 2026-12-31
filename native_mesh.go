@@ -176,7 +176,7 @@ func (s *desktopUI) shareMeshRoute(peer MeshPeerView) {
 	args := s.grantArgs(peer, "share", "")
 	const everyone = "全部设备（含以后加入的）"
 	s.ask("共享网段", "让其他设备访问本机能到达的内网目标，默认只共享给 "+peer.Name+"（"+peer.Address+"）。对方会自动接入，单个 IP 按 /32 共享。", "确认共享", false,
-		[]inputField{{Label: "选择或输入内网目标", Placeholder: "192.168.252.17 或 192.168.252.0/24", Candidates: s.state.Candidates},
+		[]inputField{{Label: "选择或输入内网目标", Placeholder: "192.168.40.17 或 192.168.40.0/24", Candidates: s.state.Candidates},
 			{Label: "共享给", Value: "仅此设备", Choices: []string{"仅此设备", everyone}}}, func(v []string) {
 			target := v[0]
 			if !strings.Contains(target, "/") {
@@ -474,7 +474,7 @@ func (s *desktopUI) mapMeshRoute(p MeshPeerView, cidr, alias string, mapped bool
 		}
 	}
 	text += "只影响本机，对方无需修改。"
-	placeholder := "前缀长度须相同，例如 10.201.252.0/24"
+	placeholder := "前缀长度须相同，例如 10.201.40.0/24"
 	if mapped {
 		text += "留空则取消映射。"
 		placeholder = "留空则取消映射"
@@ -533,7 +533,7 @@ func (s *desktopUI) meshEndpoints(c *ui.Context, m *MeshView) {
 			spacer(c)
 			s.btn(c, "mesh-ep-add", "添加地址", "", func() {
 				s.ask("添加直连地址", "修改后请将新的设备卡交给对方重新导入。", "添加地址", false,
-					[]inputField{{Label: "IPv4 地址与 UDP 端口", Placeholder: "例如 192.168.10.25:16007"}}, func(v []string) {
+					[]inputField{{Label: "IPv4 地址与 UDP 端口", Placeholder: "例如 192.168.30.25:16007"}}, func(v []string) {
 						s.meshApply("已添加直连地址", "endpoint", "add", v[0])
 					})
 			})

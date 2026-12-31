@@ -48,9 +48,9 @@ x-net mesh revoke INVITATION_ID
 x-net mesh join - < invitation.txt     # 在受邀设备上执行
 x-net mesh status                      # Managed 显示是否由 Hub 管理，Admin 显示本机角色
 x-net mesh rename 办公室
-x-net mesh share all 192.168.252.0/24  # 共享给全部设备，包括以后加入的
-x-net mesh unshare all 192.168.252.0/24
-x-net mesh map 10.89.0.2 192.168.252.0/24 10.201.252.0/24  # 两边网段相同时换个网段访问
+x-net mesh share all 192.168.40.0/24  # 共享给全部设备，包括以后加入的
+x-net mesh unshare all 192.168.40.0/24
+x-net mesh map 10.89.0.2 192.168.40.0/24 10.201.40.0/24  # 两边网段相同时换个网段访问
 x-net mesh hub hub.example.com:16004   # Hub 更换地址后使用
 ```
 
@@ -64,7 +64,7 @@ x-net mesh hub hub.example.com:16004   # Hub 更换地址后使用
 - 「设备」页显示延迟、流量与速率。在 `mesh status` 中可通过 `RouteProblems` 查看共享网段未生效的原因，用 `Active` 确认已接入范围，`Suggested` 给出冲突网段可用的映射，`Mapped` 列出已设置的映射。
 - 显示「在线，经中继」时，下方的「未直连」说明原因，在 `mesh status` 中为 `PathReason`。提示未能获取公网地址时，请升级 Hub 并放行 UDP 16005。提示对方未获取到公网地址时，请在对方设备上查看。提示 UDP 无法互通时，通常受两端 NAT 限制，可继续使用中继。
 - 连接时断时续，可运行 `x-net diagnose` 导出状态和运行日志。
-- 在已授权网段旁点击「验证服务」，或运行 `x-net probe 192.168.252.17 443`。只检查指定目标的 TCP 连接。结果中 `local` 表示共享端本机路径，`tunnel` 表示接入端隧道路径。成功建连不能证明业务登录可用。
+- 在已授权网段旁点击「验证服务」，或运行 `x-net probe 192.168.40.17 443`。只检查指定目标的 TCP 连接。结果中 `local` 表示共享端本机路径，`tunnel` 表示接入端隧道路径。成功建连不能证明业务登录可用。
 
 ### 连接与退出
 
@@ -81,15 +81,15 @@ x-net mesh hub hub.example.com:16004   # Hub 更换地址后使用
 | 设备 | 建议虚拟 IP | 在这台设备上操作 |
 | --- | --- | --- |
 | 家里电脑 | 10.89.0.1 | 添加公司、NAS 两张卡，自动接入对方共享的目标 |
-| 公司电脑 | 10.89.0.2 | 添加家里电脑，向它共享 192.168.252.17/32 |
-| NAS 网关 | 10.89.0.3 | 添加家里电脑，向它共享 192.168.23.42/32 |
+| 公司电脑 | 10.89.0.2 | 添加家里电脑，向它共享 192.168.40.17/32 |
+| NAS 网关 | 10.89.0.3 | 添加家里电脑，向它共享 192.168.50.42/32 |
 
 1. 以管理员身份打开 x-net.exe，原生桌面窗口无需 WebView2。装有开机服务时，请先按 SERVICE.md 卸载。
 2. 进入「设置 → 高级选项 → 打开手动组网 → 创建本机身份」。选择不重复的 10.89.0.1 至 10.89.0.254，确认 10.89.0.0/24 未被现有网络使用。默认本机 UDP 16007 用于直连。每台设备应独立初始化。
 3. 点「我的设备卡」，在可信渠道交换 xnp1. 设备卡。双方分别点「添加设备」，核对名称、虚拟地址和公钥指纹后确认。设备卡包含直连地址，不含私钥、中继码或授权。表中的公司与 NAS 如果也需要直接互访，两者还要互换设备卡。
 4. 家里与公司分处不同网络时，建议两边都展开「高级连接设置」，点「添加中继」，粘贴单独保管的同一份 xnr1. 中继码。其他需要中继的设备也要添加。无需输入 Hub 管理码。
 5. 各端点「启动网络」，等到设备显示「在线，直连」或「在线，经中继」。点击「测试连接」或通过虚拟 IP 访问对方允许的服务。ICMP 受系统策略影响。只需访问对端电脑时，无需再配置网段。
-6. 公司电脑在家里电脑这一行点「共享网段」，输入 192.168.252.17。家里电脑自动接入 192.168.252.17/32。显示「已接入」后，直接访问原 IP 和原服务端口。公司电脑可以位于 192.168.10.0/24，只需它自身有可用路由和服务权限。反向按相同步骤单独授权。目标看到共享端发起的连接。
+6. 公司电脑在家里电脑这一行点「共享网段」，输入 192.168.40.17。家里电脑自动接入 192.168.40.17/32。显示「已接入」后，直接访问原 IP 和原服务端口。公司电脑可以位于 192.168.30.0/24，只需它自身有可用路由和服务权限。反向按相同步骤单独授权。目标看到共享端发起的连接。
 7. 「随客户端启动」会在下次启动桌面或 daemon 时恢复身份、连接与授权。Windows 登录自启动在「设置」中单独控制。「停止网络」在页面右上角的「⋯」菜单中，会取消自动恢复，保留设备和授权。「移除设备」在设备所在行的「⋯」菜单中，会删除本机对它的授权。若设备遗失，请在所有曾信任它的节点逐一移除它。
 
 ### Linux 手动组网和自动化
@@ -115,7 +115,7 @@ x-net mesh card
 x-net mesh add - < home.card
 x-net mesh relay add - < X-Net-mesh-relay.txt
 x-net mesh up
-x-net mesh share 10.89.0.1 192.168.252.17/32
+x-net mesh share 10.89.0.1 192.168.40.17/32
 ```
 
 ```sh
@@ -129,10 +129,10 @@ PowerShell 导出设备卡可用 `(.\x-net.exe mesh card | ConvertFrom-Json).Car
 
 | 操作 | 命令 |
 | --- | --- |
-| 公司撤销共享 | `x-net mesh unshare 10.89.0.1 192.168.252.17/32` |
-| 家里关闭接入 | `x-net mesh drop 10.89.0.2 192.168.252.17/32` |
-| 家里重新启用已关闭的共享 | `x-net mesh accept 10.89.0.2 192.168.252.17/32` |
-| 两边网段相同时换个网段访问 | `x-net mesh map 10.89.0.2 192.168.252.0/24 10.201.252.0/24`，用 `off` 取消 |
+| 公司撤销共享 | `x-net mesh unshare 10.89.0.1 192.168.40.17/32` |
+| 家里关闭接入 | `x-net mesh drop 10.89.0.2 192.168.40.17/32` |
+| 家里重新启用已关闭的共享 | `x-net mesh accept 10.89.0.2 192.168.40.17/32` |
+| 两边网段相同时换个网段访问 | `x-net mesh map 10.89.0.2 192.168.40.0/24 10.201.40.0/24`，用 `off` 取消 |
 | 移除公司电脑 | `x-net mesh remove 10.89.0.2` |
 | 增删本机直连地址 | `x-net mesh endpoint add IP:PORT` 或 `remove IP:PORT`，更新后重新分发设备卡 |
 | 移除中继 | `x-net mesh relay remove HOST:PORT` |
@@ -153,4 +153,4 @@ Windows x64 已内置 Agent CLI X，Linux 需另行安装 agent-cli-x 到 PATH�
 
 在服务器私有目录中执行 `./x-net-relay -host relay.example.com:16006 -listen :16006 -data ./relay.json`，替换为实际公网地址。在私有终端以相同参数加 -code 读取中继码。源码含 deploy/x-net-relay.service 模板。Hub 自带中继，此程序仅供手动组网使用。不要共享 relay.json。如需轮换，使用新身份文件并重新分发中继码。
 
-用 `python3 tests/netns.py ./dist/x-net` 验证管理员入网、单次邀请、三台设备互联、权限变更和重启恢复，用 `python3 tests/routed.py ./dist/x-net` 验证多跳路由、同网段映射和撤销。手动模式复测可运行 `python3 tests/mesh.py ./dist/x-net` 和 `XNET_TEST_RELAY=1 python3 tests/mesh.py ./dist/x-net`。`python3 tests/office.py ./dist/x-net` 并行模拟家里访问公司 252 网段的多种路由环境（含 10.0.0.0/8 和 VPN 拆分默认路由），设置 XNET_RELAY_TEST_FILE 可改用已部署的中继。Windows 网卡重建测试需在管理员终端、X-Net 未运行时设置 XNET_TEST_WINTUN=1 后执行 `go test -run TestWintunReplace ./internal/adapter`。公网三端测试需 slirp4netns 和专用中继码文件，运行 `XNET_RELAY_TEST_FILE=/私有目录/relay.txt python3 tests/live_mesh.py ./dist/x-net`。以上 Python 测试均需能创建隔离 Linux 网络命名空间与 TUN 的权限。
+用 `python3 tests/netns.py ./dist/x-net` 验证管理员入网、单次邀请、三台设备互联、权限变更和重启恢复，用 `python3 tests/routed.py ./dist/x-net` 验证多跳路由、同网段映射和撤销。手动模式复测可运行 `python3 tests/mesh.py ./dist/x-net` 和 `XNET_TEST_RELAY=1 python3 tests/mesh.py ./dist/x-net`。`python3 tests/office.py ./dist/x-net` 并行模拟访问远端私有网段的多种路由环境（含 10.0.0.0/8 和 VPN 拆分默认路由），设置 XNET_RELAY_TEST_FILE 可改用已部署的中继。Windows 网卡重建测试需在管理员终端、X-Net 未运行时设置 XNET_TEST_WINTUN=1 后执行 `go test -run TestWintunReplace ./internal/adapter`。公网三端测试需 slirp4netns 和专用中继码文件，运行 `XNET_RELAY_TEST_FILE=/private/relay.txt python3 tests/live_mesh.py ./dist/x-net`。以上 Python 测试均需能创建隔离 Linux 网络命名空间与 TUN 的权限。

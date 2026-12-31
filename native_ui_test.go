@@ -52,7 +52,7 @@ func TestNativePages(t *testing.T) {
 		a := []Prefix{netip.MustParsePrefix(route)}
 		return MeshPeerView{Name: name, Address: ip, Path: path, Online: true, Active: a, Offered: a, Accepted: a, Fingerprint: "26ff80b9e9bc51f26a66e912"}
 	}
-	s.state.Mesh = &MeshView{Running: true, VirtualReady: true, Name: "家里电脑", Address: "10.89.0.1", Listen: ":16007", Fingerprint: "839375b79b93e4cd3b714ad6", Endpoints: []string{"192.168.23.25:16007"}, Relays: []MeshRelayView{{Host: "relay.example.com:16006", Online: true}}, Peers: []MeshPeerView{mk("公司电脑", "10.89.0.2", "192.168.252.17/32", "direct"), mk("NAS 网关", "10.89.0.3", "192.168.23.42/32", "relay")}}
+	s.state.Mesh = &MeshView{Running: true, VirtualReady: true, Name: "家里电脑", Address: "10.89.0.1", Listen: ":16007", Fingerprint: "839375b79b93e4cd3b714ad6", Endpoints: []string{"192.168.50.25:16007"}, Relays: []MeshRelayView{{Host: "relay.example.com:16006", Online: true}}, Peers: []MeshPeerView{mk("公司电脑", "10.89.0.2", "192.168.40.17/32", "direct"), mk("NAS 网关", "10.89.0.3", "192.168.50.42/32", "relay")}}
 	v.Frame()
 	nativeShot(t, v, "mesh")
 	if !v.HasText("2 台在线，共 2 台") {
@@ -60,11 +60,11 @@ func TestNativePages(t *testing.T) {
 	}
 	click("添加设备")
 	click("取消")
-	if v.HasText("192.168.23.25:16007") {
+	if v.HasText("192.168.50.25:16007") {
 		t.Fatal("transport details should start collapsed")
 	}
 	click("高级连接设置")
-	if !v.HasText("192.168.23.25:16007") || !v.HasText("relay.example.com:16006") {
+	if !v.HasText("192.168.50.25:16007") || !v.HasText("relay.example.com:16006") {
 		t.Fatal(v.Texts())
 	}
 	nativeShot(t, v, "mesh-links")
@@ -175,7 +175,7 @@ func (r *nativeRig) switchOn(label string) bool {
 }
 
 func meshFixture() State {
-	office, nas := netip.MustParsePrefix("192.168.252.0/24"), netip.MustParsePrefix("192.168.23.42/32")
+	office, nas := netip.MustParsePrefix("192.168.40.0/24"), netip.MustParsePrefix("192.168.50.42/32")
 	return State{Name: "家里电脑", Mesh: &MeshView{Running: true, VirtualReady: true, Name: "家里电脑", Address: "10.89.0.1", Listen: ":16007", Fingerprint: "839375b79b93e4cd3b714ad6",
 		Peers: []MeshPeerView{
 			{Name: "公司电脑", Address: "10.89.0.2", Path: "direct", Online: true, Offered: []Prefix{office}, Accepted: []Prefix{office}, Active: []Prefix{office}, Fingerprint: "26ff80b9e9bc51f26a66e912"},
@@ -218,22 +218,22 @@ func TestNativeMeshActions(t *testing.T) {
 	r.idle()
 	r.click("移除设备")
 	r.sent("mesh remove 10.89.0.2")
-	if !r.switchOn("接入 192.168.252.0/24") || !r.v.HasText("对方共享，已接入") {
+	if !r.switchOn("接入 192.168.40.0/24") || !r.v.HasText("对方共享，已接入") {
 		t.Fatal(r.v.Texts())
 	}
-	r.click("接入 192.168.252.0/24")
+	r.click("接入 192.168.40.0/24")
 	r.idle()
 	r.click("取消接入")
-	r.sent("mesh drop 10.89.0.2 192.168.252.0/24")
+	r.sent("mesh drop 10.89.0.2 192.168.40.0/24")
 	peer := &r.s.state.Mesh.Peers[0]
 	peer.Accepted, peer.Active = nil, nil
 	r.v.Frame()
-	r.click("接入 192.168.252.0/24")
-	r.sent("mesh accept 10.89.0.2 192.168.252.0/24")
-	r.click("共享 192.168.23.42/32")
+	r.click("接入 192.168.40.0/24")
+	r.sent("mesh accept 10.89.0.2 192.168.40.0/24")
+	r.click("共享 192.168.50.42/32")
 	r.idle()
 	r.click("撤销共享")
-	r.sent("mesh unshare 10.89.0.3 192.168.23.42/32")
+	r.sent("mesh unshare 10.89.0.3 192.168.50.42/32")
 	r.click("更多网络操作")
 	if err := r.v.ChooseMenuItem("停止网络"); err != nil {
 		t.Fatal(err)
@@ -263,10 +263,10 @@ func TestNativeResumeMesh(t *testing.T) {
 	}
 }
 
-// Both networks use 192.168.252.0/24. The device offers to reach the remote
+// Both networks use 192.168.40.0/24. The device offers to reach the remote
 // one under a free range, and the change stays editable.
 func TestNativeMappedRoute(t *testing.T) {
-	const cidr, alias = "192.168.252.0/24", "10.201.252.0/24"
+	const cidr, alias = "192.168.40.0/24", "10.201.40.0/24"
 	st := meshFixture()
 	st.Mesh.Managed = true
 	p := &st.Mesh.Peers[0]
@@ -275,7 +275,7 @@ func TestNativeMappedRoute(t *testing.T) {
 	nativeShot(t, r.v, "map-conflict")
 	r.click("换个网段访问")
 	r.idle()
-	if r.s.modal.fields[0].Value != alias || !r.v.HasText("192.168.252.17 改用 10.201.252.17") {
+	if r.s.modal.fields[0].Value != alias || !r.v.HasText("192.168.40.17 改用 10.201.40.17") {
 		t.Fatal(r.v.Texts())
 	}
 	nativeShot(t, r.v, "map-dialog")
@@ -289,7 +289,7 @@ func TestNativeMappedRoute(t *testing.T) {
 		t.Fatal(r.v.Texts())
 	}
 	r.click("验证服务")
-	if !strings.Contains(r.s.modal.description, alias) || r.s.modal.fields[0].Placeholder != "10.201.252.0" {
+	if !strings.Contains(r.s.modal.description, alias) || r.s.modal.fields[0].Placeholder != "10.201.40.0" {
 		t.Fatal("service test uses an unreachable range")
 	}
 	r.click("取消")

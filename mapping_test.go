@@ -23,13 +23,13 @@ func TestSubnetSafety(t *testing.T) {
 }
 
 func TestDirectRoutePolicy(t *testing.T) {
-	ignore := []Prefix{meshOverlay, netip.MustParsePrefix("10.201.252.0/24")}
-	for _, addr := range []string{"127.0.0.1", "224.0.0.1", "::1", "169.254.1.1", "10.89.0.2", "10.201.252.17"} {
+	ignore := []Prefix{meshOverlay, netip.MustParsePrefix("10.201.40.0/24")}
+	for _, addr := range []string{"127.0.0.1", "224.0.0.1", "::1", "169.254.1.1", "10.89.0.2", "10.201.40.17"} {
 		if allowedDirect(net.ParseIP(addr), ignore) {
 			t.Fatalf("invalid direct candidate %q", addr)
 		}
 	}
-	if !allowedDirect(net.ParseIP("192.168.10.25"), ignore) {
+	if !allowedDirect(net.ParseIP("192.168.30.25"), ignore) {
 		t.Fatal("missing real interface")
 	}
 }
@@ -37,7 +37,7 @@ func TestDirectRoutePolicy(t *testing.T) {
 // A mapping may only name another valid range of the same size, and it is
 // checked like any other local destination.
 func TestMappingValidation(t *testing.T) {
-	lan, alias := netip.MustParsePrefix("192.168.252.0/24"), "10.201.252.0/24"
+	lan, alias := netip.MustParsePrefix("192.168.40.0/24"), "10.201.40.0/24"
 	c := testMeshConfig(t, 1)
 	for n := 2; n <= 3; n++ {
 		if err := c.edit([]string{"add", testMeshCard(t, testMeshConfig(t, n))}); err != nil {
@@ -63,7 +63,7 @@ func TestMappingValidation(t *testing.T) {
 	if err := try(share, mapped, accept); err != nil {
 		t.Fatal("mapping did not resolve the overlap", err)
 	}
-	if err := try(mapped, []string{"map", "10.89.0.3", lan.String(), "10.202.252.0/24"}); err != nil {
+	if err := try(mapped, []string{"map", "10.89.0.3", lan.String(), "10.202.40.0/24"}); err != nil {
 		t.Fatal("two devices with the same LAN", err)
 	}
 	for _, bad := range []string{"8.8.8.0/24", "10.89.0.0/24", "10.222.0.0/16", lan.String(), "10.111.2.1/24", "text"} {
@@ -81,10 +81,10 @@ func TestMappingValidation(t *testing.T) {
 	}
 }
 
-// Both devices use 192.168.252.0/24 at home. The offer is skipped, a free
+// Both devices use 192.168.40.0/24 at home. The offer is skipped, a free
 // range is suggested, and the mapping activates it under that range only.
 func TestMappedRoutePlanAndSuggestion(t *testing.T) {
-	lan, alias := netip.MustParsePrefix("192.168.252.0/24"), netip.MustParsePrefix("10.201.252.0/24")
+	lan, alias := netip.MustParsePrefix("192.168.40.0/24"), netip.MustParsePrefix("10.201.40.0/24")
 	link := &meshLink{last: time.Now(), offered: []Prefix{lan}}
 	c := testMeshConfig(t, 1)
 	if err := c.edit([]string{"add", testMeshCard(t, testMeshConfig(t, 2))}); err != nil {
@@ -110,7 +110,7 @@ func TestMappedRoutePlanAndSuggestion(t *testing.T) {
 	if got := view(lan).Suggested[lan.String()]; got != alias.String() {
 		t.Fatal("suggested", got)
 	}
-	if got := view(lan, alias).Suggested[lan.String()]; got != "10.202.252.0/24" {
+	if got := view(lan, alias).Suggested[lan.String()]; got != "10.202.40.0/24" {
 		t.Fatal("suggestion collides with a local route", got)
 	}
 	m.c.Peers[0].Mapped = []Mapping{{lan, alias}}
@@ -120,7 +120,7 @@ func TestMappedRoutePlanAndSuggestion(t *testing.T) {
 		t.Fatal("mapped route not planned", plan)
 	}
 	link.active = []Prefix{lan}
-	if !link.routesLocal(netip.MustParseAddr("10.201.252.17")) || link.routesLocal(netip.MustParseAddr("192.168.252.17")) {
+	if !link.routesLocal(netip.MustParseAddr("10.201.40.17")) || link.routesLocal(netip.MustParseAddr("192.168.40.17")) {
 		t.Fatal("local traffic captured under the original range")
 	}
 	if v := view(lan); len(v.Suggested) != 0 || !slices.Equal(v.Mapped, m.c.Peers[0].Mapped) {
@@ -136,7 +136,7 @@ func TestMappedRoutePlanAndSuggestion(t *testing.T) {
 // Packets keep valid checksums in both directions, and only the remote
 // address changes.
 func TestTranslateRoundTrip(t *testing.T) {
-	maps := []Mapping{{netip.MustParsePrefix("192.168.252.0/24"), netip.MustParsePrefix("10.201.252.0/24")}}
+	maps := []Mapping{{netip.MustParsePrefix("192.168.40.0/24"), netip.MustParsePrefix("10.201.40.0/24")}}
 	sum := func(b []byte, start uint32) uint16 {
 		for i := 0; i+1 < len(b); i += 2 {
 			start += uint32(binary.BigEndian.Uint16(b[i:]))
@@ -170,12 +170,12 @@ func TestTranslateRoundTrip(t *testing.T) {
 		return b
 	}
 	for _, proto := range []byte{6, 17} {
-		out := translate(build("10.89.0.1", "10.201.252.17", proto), maps, false)
-		if !slices.Equal(out, build("10.89.0.1", "192.168.252.17", proto)) {
+		out := translate(build("10.89.0.1", "10.201.40.17", proto), maps, false)
+		if !slices.Equal(out, build("10.89.0.1", "192.168.40.17", proto)) {
 			t.Fatal("outbound", proto)
 		}
-		in := translate(build("192.168.252.17", "10.89.0.1", proto), maps, true)
-		if !slices.Equal(in, build("10.201.252.17", "10.89.0.1", proto)) {
+		in := translate(build("192.168.40.17", "10.89.0.1", proto), maps, true)
+		if !slices.Equal(in, build("10.201.40.17", "10.89.0.1", proto)) {
 			t.Fatal("inbound", proto)
 		}
 	}
@@ -183,7 +183,7 @@ func TestTranslateRoundTrip(t *testing.T) {
 	if !slices.Equal(translate(slices.Clone(plain), maps, false), plain) {
 		t.Fatal("changed unrelated traffic")
 	}
-	if translate(append([]byte{0x4f}, build("10.89.0.1", "10.201.252.17", 6)[1:30]...), maps, false) != nil {
+	if translate(append([]byte{0x4f}, build("10.89.0.1", "10.201.40.17", 6)[1:30]...), maps, false) != nil {
 		t.Fatal("forwarded a truncated header")
 	}
 }

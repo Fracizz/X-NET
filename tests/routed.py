@@ -202,12 +202,12 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
         ip(client, "route", "add", "198.18.0.0/15", "via", inside + ".2")
 
     # Both clients have an explicit route to the Hub and an independent LAN.
-    office, dst, prefix = "192.168.10.25", "192.168.252.17", "192.168.252.0/24"
-    home, nas = "192.168.1.100", "192.168.23.42"
+    office, dst, prefix = "192.168.30.25", "192.168.40.17", "192.168.40.0/24"
+    home, nas = "192.168.1.100", "192.168.50.42"
     reverse = nas + "/32"
     for client, subnet, local, gw, target, addr, target_gw, network in [
-        ("b", "198.18.2", office, "192.168.10.1", "server", dst, "192.168.252.1", prefix),
-        ("a", "198.18.1", home, "192.168.1.1", "nas", nas, "192.168.23.1", "192.168.23.0/24"),
+        ("b", "198.18.2", office, "192.168.30.1", "server", dst, "192.168.40.1", prefix),
+        ("a", "198.18.1", home, "192.168.1.1", "nas", nas, "192.168.50.1", "192.168.50.0/24"),
     ]:
         router = "r" + client
         if nat:
@@ -257,10 +257,10 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
             assert not online(node, lambda p: p["Path"] == "direct")["Peer"]["PathReason"]
         print("PASS: missing address discovery is reported, then used once the Hub provides it", flush=True)
     candidates = online("b")["Candidates"]
-    assert any(c["CIDR"] == prefix and c["Gateway"] == "192.168.10.1"
+    assert any(c["CIDR"] == prefix and c["Gateway"] == "192.168.30.1"
                and c["Interface"] == "b-rb" for c in candidates), candidates
-    assert any(c["CIDR"] == "192.168.10.0/24" and not c.get("Gateway") for c in candidates)
-    print("PASS: office discovered 192.168.10.0/24 and 192.168.252.0/24 via 192.168.10.1", flush=True)
+    assert any(c["CIDR"] == "192.168.30.0/24" and not c.get("Gateway") for c in candidates)
+    print("PASS: office discovered 192.168.30.0/24 and 192.168.40.0/24 via 192.168.30.1", flush=True)
 
     # A withdrawn acceptance holds even before the first offer arrives.
     mesh("b", "share", prefix)
@@ -282,7 +282,7 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
             assert external + ":" in sockets, sockets
         print("PASS: independent UDP mappings on both NATs, no private route between clients", flush=True)
     assert "dev X-Net" in ip("a", "route", "get", dst)
-    assert "via 192.168.10.1" in ip("b", "route", "get", dst)
+    assert "via 192.168.30.1" in ip("b", "route", "get", dst)
     for node, path in (("b", "local"), ("a", "tunnel")):
         result = json.loads(cli(node, "probe", dst, str(PORT)))
         assert result["Reachable"] and result["Path"] == path, result
@@ -295,7 +295,7 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
 
     if os.getenv("XNET_TEST_ICMP") == "1":
         # An unused address in the same grant must not elicit a synthetic reply.
-        argv, env = command("a", "ping", "-n", "-c", "1", "-W", "3", "192.168.252.18")
+        argv, env = command("a", "ping", "-n", "-c", "1", "-W", "3", "192.168.40.18")
         assert subprocess.run(argv, env=env, capture_output=True, timeout=6).returncode == 1
         print("PASS: no ping response from an unassigned address in the same grant", flush=True)
 
@@ -329,7 +329,7 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
 
     # A different host at home now uses the exact same IP as the office server.
     # The echoed client IP distinguishes real home traffic from office traffic.
-    alias, mapped = "10.201.252.17", "10.201.252.0/24"
+    alias, mapped = "10.201.40.17", "10.201.40.0/24"
     mesh("a", "drop", prefix)
     online("a", lambda s: not s["Active"])
     isolated("a", dst)
@@ -390,9 +390,9 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
     mesh("a", "map", prefix, "off")
     mesh("a", "drop", prefix)
     online("a", lambda s: not s["Accepted"])
-    ip("b", "route", "del", prefix, "via", "192.168.10.1")
-    ip("b", "route", "add", "default", "via", "192.168.10.1")
-    assert "via 192.168.10.1" in ip("b", "route", "get", dst)
+    ip("b", "route", "del", prefix, "via", "192.168.30.1")
+    ip("b", "route", "add", "default", "via", "192.168.30.1")
+    assert "via 192.168.30.1" in ip("b", "route", "get", dst)
     exchange("b", dst, office)
     candidates = online("b")["Candidates"]
     assert not any(c["CIDR"] in [prefix, "0.0.0.0/0"] for c in candidates)
@@ -401,12 +401,12 @@ for kind in [socket.SOCK_STREAM, socket.SOCK_DGRAM]:
     activated("a", host)
     online("b")
     exchange("a", dst, office)
-    isolated("a", "192.168.252.18")
+    isolated("a", "192.168.40.18")
     mesh("b", "unshare", host)
     online("a", lambda s: not s["Active"])
     isolated("a", dst)
-    ip("b", "route", "del", "default", "via", "192.168.10.1")
-    ip("b", "route", "add", prefix, "via", "192.168.10.1")
+    ip("b", "route", "del", "default", "via", "192.168.30.1")
+    ip("b", "route", "add", prefix, "via", "192.168.30.1")
     print("PASS: default-only office gateway, manual host grant, adjacent IP excluded", flush=True)
 
     for node in baseline:

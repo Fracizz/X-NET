@@ -69,15 +69,15 @@ func TestMeshProbeScopeAndRouteProblems(t *testing.T) {
 	peer := &m.Peers[0]
 	peer.Active = nil
 	peer.routeProblems(m, peer.Accepted)
-	if peer.RouteProblems["192.168.252.0/24"] != "本机路由冲突，自动重试" {
+	if peer.RouteProblems["192.168.40.0/24"] != "本机路由冲突，自动重试" {
 		t.Fatal(peer.RouteProblems)
 	}
-	args := []string{"probe", "192.168.252.17", "443"}
+	args := []string{"probe", "192.168.40.17", "443"}
 	if _, err := testMeshService(m, args); err == nil {
 		t.Fatal("inactive target accepted")
 	}
 	peer.Active = peer.Accepted
-	for _, scope := range [][]string{{"stale", "tunnel", "192.168.252.0/24"}, {peer.Fingerprint, "local", "192.168.252.0/24"}, {peer.Fingerprint, "tunnel", "192.168.253.0/24"}} {
+	for _, scope := range [][]string{{"stale", "tunnel", "192.168.40.0/24"}, {peer.Fingerprint, "local", "192.168.40.0/24"}, {peer.Fingerprint, "tunnel", "192.168.41.0/24"}} {
 		if _, err := testMeshService(m, append(args, scope...)); err == nil {
 			t.Fatal("wrong target allowed")
 		}
